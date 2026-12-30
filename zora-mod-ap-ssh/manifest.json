@@ -10,7 +10,7 @@
   "write_actions": ["ap_upsert", "ap_remove", "sta_kick", "led_set"],
   "allowed_paths": ["data"],
   "ui_entry": "ui/index.html",
-  "sha256": "99e2aaf8df5f3e0f84fe5b2db2ddafe12257a4a58dcc12221507bbc487ac13e9",
+  "sha256": "7bb91256456a30e4e2e44c6e54bb5354e88761ac0cbc5d62fbb786003ae93c75",
   "signature": null,
   "limits": {
     "mem_mb": 32,

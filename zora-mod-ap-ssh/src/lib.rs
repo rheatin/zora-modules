@@ -36,7 +36,7 @@ use crate::ssh::{
 };
 
 pub const MODULE_ID: &str = "zora.ap.ssh";
-pub const MODULE_VERSION: &str = "0.1.1";
+pub const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MANIFEST_JSON: &str = include_str!("../manifest.json");
 
 const APS_REL: &str = "data/aps.json";
