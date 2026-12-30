@@ -56,6 +56,7 @@ jobs:
       - name: Check UI bridge
         run: |
           node --check zora-mod-ap-ssh/ui/index.js
+          node --check zora-mod-ap-ssh/luci/ap_ssh.js
           node zora-mod-ap-ssh/tests/ui_bridge.mjs
 
       - name: Cargo test & clippy
@@ -145,19 +146,20 @@ jobs:
           PKG="zora-mod-ap-ssh-${{ matrix.arch }}-musl"
           OUT="dist/$PKG"
           rm -rf "$OUT"
-          mkdir -p "$OUT/bin" "$OUT/ui"
+          mkdir -p "$OUT/bin" "$OUT/ui" "$OUT/luci"
           cp "zora-mod-ap-ssh/target/${{ matrix.target }}/release/zora-mod-ap-ssh" "$OUT/bin/"
           ${{ matrix.strip_cmd }} "$OUT/bin/zora-mod-ap-ssh"
           chmod 755 "$OUT/bin/zora-mod-ap-ssh"
           file "$OUT/bin/zora-mod-ap-ssh"
           cp zora-mod-ap-ssh/manifest.json "$OUT/manifest.json"
           cp zora-mod-ap-ssh/ui/* "$OUT/ui/"
-          chmod 644 "$OUT/manifest.json" "$OUT/ui/"*
-          # Recompute package_sha256 over the tarball payload (bin/ + ui/) and sign manifest.
+          cp zora-mod-ap-ssh/luci/*.js "$OUT/luci/"
+          chmod 644 "$OUT/manifest.json" "$OUT/ui/"* "$OUT/luci/"*
+          # Recompute package_sha256 over the tarball payload (bin/ + ui/ + luci/) and sign manifest.
           node scripts/sign-catalog.mjs prepare-pkg --dir "$OUT" --key-env ZORA_MODULE_SIGNING_KEY --print-json
           cp "$OUT/manifest.json" "dist/manifest-${{ matrix.arch }}.json"
-          # Pack manifest.json, bin/, ui/ at archive root (zorad extracts directly into stage_dir).
-          tar -C "$OUT" -czf "dist/$PKG.tar.gz" manifest.json bin ui
+          # Pack manifest.json, bin/, ui/, luci/ at archive root (zorad extracts directly into stage_dir).
+          tar -C "$OUT" -czf "dist/$PKG.tar.gz" manifest.json bin ui luci
           (cd dist && sha256sum "$PKG.tar.gz" > "$PKG.tar.gz.sha256")
           ls -lh "dist/$PKG.tar.gz" "dist/$PKG.tar.gz.sha256"
 

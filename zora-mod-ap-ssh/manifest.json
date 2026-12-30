@@ -1,6 +1,6 @@
 {
   "id": "zora.ap.ssh",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "kind": "l2",
   "scope": "remote",
   "min_zorad_version": "4.4.0",
