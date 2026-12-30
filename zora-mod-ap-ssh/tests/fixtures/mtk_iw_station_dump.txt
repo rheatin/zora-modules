@@ -1,0 +1,10 @@
+Station 02:00:00:00:00:03 (on wlan0)
+	signal:  	-48 [-55, -42] dBm
+	signal avg:	-50 dBm
+	tx bitrate:	2401.0 MBit/s EHT-MCS 13 320MHz EHT-NSS 2
+	rx bitrate:	1441.0 MBit/s EHT-MCS 11 160MHz EHT-NSS 2
+	connected time:	312 seconds
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	MLO:	2 links

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zora AP SSH</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main class="ap-shell" data-zora-module="zora.ap.ssh">
+    <header class="ap-header">
+      <div class="ap-heading">
+        <h1>Access Points</h1>
+        <p class="ap-sub">Read-only AP telemetry over SSH · Qualcomm RD08 wlanconfig + iw nl80211</p>
+      </div>
+      <div class="ap-actions">
+        <span id="status" class="ap-status" role="status" aria-live="polite">Loading…</span>
+        <button id="refresh" class="ap-btn" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <section id="error" class="ap-error" role="alert" hidden></section>
+    <section id="empty" class="ap-empty" hidden>
+      No access points configured. Add an AP configuration in <code>data/aps.json</code>
+      or via the admin <code>ap_upsert</code> action.
+    </section>
+
+    <section id="health-section" class="ap-section" aria-label="AP health">
+      <div class="ap-section-head">
+        <h2>Health</h2>
+        <span id="health-count" class="ap-count">0</span>
+      </div>
+      <div id="health" class="ap-grid"></div>
+    </section>
+
+    <section id="radios-section" class="ap-section" aria-label="Radios and MLO">
+      <div class="ap-section-head">
+        <h2>Radios &amp; MLO</h2>
+        <span id="radio-count" class="ap-count">0</span>
+      </div>
+      <div id="radios" class="ap-grid"></div>
+    </section>
+
+    <section id="topology-section" class="ap-section" aria-label="AP topology">
+      <div class="ap-section-head">
+        <h2>Topology</h2>
+        <span id="topology-count" class="ap-count">0</span>
+      </div>
+      <div id="topology" class="ap-tree"></div>
+    </section>
+
+    <section id="stations-section" class="ap-section" aria-label="Stations">
+      <div class="ap-section-head">
+        <h2>Stations</h2>
+        <span id="station-count" class="ap-count">0</span>
+      </div>
+      <div class="ap-table-wrap">
+        <table class="ap-table">
+          <thead>
+            <tr>
+              <th scope="col">AP / Interface</th>
+              <th scope="col">Station</th>
+              <th scope="col">Band / Mode</th>
+              <th scope="col">RSSI</th>
+              <th scope="col">TX / RX</th>
+              <th scope="col">SNR</th>
+              <th scope="col">ASSOCTIME</th>
+              <th scope="col">NSS</th>
+              <th scope="col">MLO</th>
+            </tr>
+          </thead>
+          <tbody id="stations"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script src="./index.js" defer></script>
+</body>
+</html>

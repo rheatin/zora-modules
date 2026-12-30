@@ -1,0 +1,22 @@
+phy#0
+	Interface wlan0
+		ifindex 8
+		wdev 0x1
+		addr 02:00:00:00:10:01
+		ssid Zora-Fixture-6G
+		type AP
+		channel 37 (6135 MHz), width: 320 MHz, center1: 6105 MHz
+		txpower 23.00 dBm
+		mld_addr 02:00:00:00:10:01
+		MiMesh: enabled
+phy#1
+	Interface wlan1
+		ifindex 9
+		wdev 0x2
+		addr 02:00:00:00:10:02
+		ssid Zora-Fixture-24G
+		type AP
+		channel 6 (2437 MHz), width: 40 MHz, center1: 2447 MHz
+		txpower 20.00 dBm
+		mld_addr 02:00:00:00:10:02
+		MiMesh: disabled

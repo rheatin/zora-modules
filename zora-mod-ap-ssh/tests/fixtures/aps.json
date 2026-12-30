@@ -1,0 +1,16 @@
+{
+  "aps": [
+    {
+      "id": "fixture-ap",
+      "name": "Fixture AP",
+      "host": "192.0.2.10",
+      "port": 22,
+      "user": "zora-fixture",
+      "driver": "qca_wlanconfig",
+      "ifaces": ["wlan0"],
+      "key_file": null,
+      "allow_legacy_ssh_rsa": false,
+      "model": "RD08-fixture"
+    }
+  ]
+}

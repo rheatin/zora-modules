@@ -1,0 +1,148 @@
+name: Build L2 Modules
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test & Clippy (zora-mod-ap-ssh)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify LF line endings
+        run: |
+          bad=$(git ls-files -z | xargs -0 grep -Il $'\r' 2>/dev/null || true)
+          if [ -n "$bad" ]; then
+            echo "CRLF found:"; echo "$bad"; exit 1
+          fi
+          echo "LF OK"
+
+      - name: Setup Rust stable & clippy
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zora-mod-ap-ssh
+          key: test-ap-ssh
+
+      - name: Check UI bridge
+        run: |
+          node --check zora-mod-ap-ssh/ui/index.js
+          node zora-mod-ap-ssh/tests/ui_bridge.mjs
+
+      - name: Cargo test & clippy
+        working-directory: zora-mod-ap-ssh
+        run: |
+          cargo test --all-targets
+          cargo clippy --all-targets -- -D warnings
+
+  build-musl:
+    name: Build static musl (${{ matrix.arch }})
+    needs: test
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-musl
+            apt_pkgs: musl-tools
+            strip_cmd: strip
+            linker: ""
+          - arch: aarch64
+            target: aarch64-unknown-linux-musl
+            apt_pkgs: xz-utils
+            strip_cmd: aarch64-linux-strip
+            linker: aarch64-linux-gcc
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends file ${{ matrix.apt_pkgs }}
+
+      - name: Prepare aarch64-musl toolchain directory
+        if: matrix.arch == 'aarch64'
+        run: sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/aarch64-musl
+
+      - name: Cache Bootlin aarch64-musl toolchain
+        if: matrix.arch == 'aarch64'
+        uses: actions/cache@v4
+        with:
+          path: /opt/aarch64-musl
+          key: bootlin-aarch64-musl-stable-2025.08-1-v2
+
+      - name: Install Bootlin aarch64-musl toolchain
+        if: matrix.arch == 'aarch64'
+        run: |
+          set -euo pipefail
+          if [ ! -x /opt/aarch64-musl/bin/aarch64-linux-gcc ]; then
+            TARBALL=/tmp/aarch64-musl.tar.xz
+            curl -fsSL "https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--musl--stable-2025.08-1.tar.xz" -o "$TARBALL"
+            echo "defba831ffa1175236f137069333e21ed46d4d19feb5080a90cf248b6fc2cb08  $TARBALL" | sha256sum -c -
+            tar -xJf "$TARBALL" --strip-components=1 -C /opt/aarch64-musl
+            rm -f "$TARBALL"
+            if [ -x /opt/aarch64-musl/relocate-sdk.sh ]; then
+              sudo /opt/aarch64-musl/relocate-sdk.sh
+            fi
+          fi
+          echo "/opt/aarch64-musl/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Rust target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zora-mod-ap-ssh
+          key: musl-ap-ssh-${{ matrix.arch }}
+
+      - name: Build static musl binary
+        working-directory: zora-mod-ap-ssh
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.linker }}
+        run: |
+          cargo build --release --target ${{ matrix.target }}
+
+      - name: Package tarball & SHA-256
+        run: |
+          set -euo pipefail
+          PKG=zora-mod-ap-ssh-${{ matrix.arch }}-musl
+          OUT="dist/$PKG"
+          rm -rf "$OUT"
+          mkdir -p "$OUT/bin" "$OUT/ui" "$OUT/fixtures"
+          cp "zora-mod-ap-ssh/target/${{ matrix.target }}/release/zora-mod-ap-ssh" "$OUT/bin/"
+          ${{ matrix.strip_cmd }} "$OUT/bin/zora-mod-ap-ssh"
+          chmod 755 "$OUT/bin/zora-mod-ap-ssh"
+          file "$OUT/bin/zora-mod-ap-ssh"
+          cp zora-mod-ap-ssh/manifest.json "$OUT/"
+          cp zora-mod-ap-ssh/ui/* "$OUT/ui/"
+          cp zora-mod-ap-ssh/tests/fixtures/* "$OUT/fixtures/"
+          chmod 644 "$OUT/manifest.json" "$OUT/ui/"* "$OUT/fixtures/"*
+          tar -C dist -czf "dist/$PKG.tar.gz" "$PKG"
+          (cd dist && sha256sum "$PKG.tar.gz" > "$PKG.tar.gz.sha256")
+          ls -lh "dist/$PKG.tar.gz" "dist/$PKG.tar.gz.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zora-mod-ap-ssh-${{ matrix.arch }}-musl
+          path: |
+            dist/zora-mod-ap-ssh-${{ matrix.arch }}-musl.tar.gz
+            dist/zora-mod-ap-ssh-${{ matrix.arch }}-musl.tar.gz.sha256
