@@ -1,32 +1,55 @@
 :root {
-  --ap-bg: #f4f6f8;
-  --ap-surface: #ffffff;
-  --ap-surface-2: #f8fafc;
-  --ap-ink: #1b2430;
-  --ap-muted: #5f6c7b;
-  --ap-line: #dce3ea;
-  --ap-accent: #2563eb;
-  --ap-ok: #0f766e;
-  --ap-warn: #b45309;
-  --ap-bad: #b91c1c;
-  --ap-chip: #eef2f7;
-  --ap-radius: 10px;
+  --ap-bg: transparent;
+  --ap-surface: #FFFFFF;
+  --ap-surface-2: #F4F5F7;
+  --ap-ink: #111827;
+  --ap-muted: #6B7280;
+  --ap-line: rgba(17, 24, 39, 0.08);
+  --ap-accent: #2D6DF6;
+  --ap-ok: #059669;
+  --ap-ok-soft: rgba(5, 150, 105, 0.12);
+  --ap-warn: #D97706;
+  --ap-warn-soft: rgba(217, 119, 6, 0.12);
+  --ap-bad: #DC2626;
+  --ap-bad-soft: rgba(220, 38, 38, 0.12);
+  --ap-chip: rgba(17, 24, 39, 0.055);
+  --ap-radius: 16px;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-    --ap-bg: #11161d;
-    --ap-surface: #18202a;
-    --ap-surface-2: #1d2733;
-    --ap-ink: #e6edf5;
-    --ap-muted: #9aa8b8;
-    --ap-line: #2c3846;
-    --ap-accent: #6ea8fe;
-    --ap-ok: #4fd1c5;
-    --ap-warn: #f6ad55;
-    --ap-bad: #fc8181;
-    --ap-chip: #223041;
+  :root:not([data-theme="light"]) {
+    --ap-bg: transparent;
+    --ap-surface: rgba(255, 255, 255, 0.035);
+    --ap-surface-2: rgba(255, 255, 255, 0.045);
+    --ap-ink: #F1F5F9;
+    --ap-muted: rgba(226, 232, 240, 0.62);
+    --ap-line: rgba(255, 255, 255, 0.085);
+    --ap-accent: #6496FF;
+    --ap-ok: #34D399;
+    --ap-ok-soft: rgba(52, 211, 153, 0.14);
+    --ap-warn: #FBBF24;
+    --ap-warn-soft: rgba(251, 191, 36, 0.14);
+    --ap-bad: #F87171;
+    --ap-bad-soft: rgba(248, 113, 113, 0.14);
+    --ap-chip: rgba(255, 255, 255, 0.075);
   }
+}
+
+:root[data-theme="dark"] {
+  --ap-bg: transparent;
+  --ap-surface: rgba(255, 255, 255, 0.035);
+  --ap-surface-2: rgba(255, 255, 255, 0.045);
+  --ap-ink: #F1F5F9;
+  --ap-muted: rgba(226, 232, 240, 0.62);
+  --ap-line: rgba(255, 255, 255, 0.085);
+  --ap-accent: #6496FF;
+  --ap-ok: #34D399;
+  --ap-ok-soft: rgba(52, 211, 153, 0.14);
+  --ap-warn: #FBBF24;
+  --ap-warn-soft: rgba(251, 191, 36, 0.14);
+  --ap-bad: #F87171;
+  --ap-bad-soft: rgba(248, 113, 113, 0.14);
+  --ap-chip: rgba(255, 255, 255, 0.075);
 }
 
 * {
@@ -37,19 +60,18 @@ body {
   margin: 0;
   background: var(--ap-bg);
   color: var(--ap-ink);
-  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 code,
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
 }
 
 .ap-shell {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 16px;
+  padding: 4px 2px 10px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -57,17 +79,17 @@ code,
 
 .ap-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
 }
 
 .ap-heading h1 {
-  margin: 0 0 4px;
-  font-size: 20px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  margin: 0 0 2px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
 }
 
 .ap-sub {
@@ -83,19 +105,34 @@ code,
 }
 
 .ap-status {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--ap-chip);
   color: var(--ap-muted);
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
 }
 
 .ap-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
   border: 1px solid var(--ap-line);
-  background: var(--ap-surface);
+  border-radius: 999px;
+  background: var(--ap-chip);
   color: var(--ap-ink);
-  border-radius: 8px;
-  padding: 6px 12px;
   font: inherit;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
   cursor: pointer;
+  transition: border-color 140ms ease, opacity 140ms ease;
 }
 
 .ap-btn:hover {
@@ -103,16 +140,17 @@ code,
 }
 
 .ap-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: default;
 }
 
 .ap-error {
   border: 1px solid var(--ap-bad);
-  background: var(--ap-surface);
+  background: var(--ap-bad-soft);
   color: var(--ap-bad);
   border-radius: var(--ap-radius);
-  padding: 10px 12px;
+  padding: 10px 14px;
+  font-size: 12px;
 }
 
 .ap-empty {
@@ -120,8 +158,9 @@ code,
   background: var(--ap-surface);
   color: var(--ap-muted);
   border-radius: var(--ap-radius);
-  padding: 18px;
+  padding: 20px;
   text-align: center;
+  font-size: 12.5px;
 }
 
 .ap-section {
@@ -133,31 +172,35 @@ code,
 .ap-section-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 .ap-section-head h2 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ap-muted);
 }
 
 .ap-count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  padding: 1px 7px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
   border-radius: 999px;
   background: var(--ap-chip);
   color: var(--ap-muted);
   font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
 .ap-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
   gap: 10px;
 }
 
@@ -165,7 +208,7 @@ code,
   background: var(--ap-surface);
   border: 1px solid var(--ap-line);
   border-radius: var(--ap-radius);
-  padding: 11px 12px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -181,32 +224,39 @@ code,
 
 .ap-card-title {
   margin: 0;
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 13.5px;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .ap-pill {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  justify-content: center;
+  height: 18px;
+  padding: 0 8px;
   border-radius: 999px;
   background: var(--ap-chip);
   color: var(--ap-muted);
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
 }
 
 .ap-pill.is-ok {
   color: var(--ap-ok);
+  background: var(--ap-ok-soft);
 }
 
 .ap-pill.is-warn {
   color: var(--ap-warn);
+  background: var(--ap-warn-soft);
 }
 
 .ap-pill.is-bad {
   color: var(--ap-bad);
+  background: var(--ap-bad-soft);
 }
 
 .ap-meta {
@@ -219,7 +269,7 @@ code,
   margin: 0;
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 10px;
+  gap: 5px 12px;
   font-size: 12px;
 }
 
@@ -231,6 +281,7 @@ code,
   margin: 0;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+  font-weight: 500;
 }
 
 .ap-card-error {
@@ -249,26 +300,27 @@ code,
   background: var(--ap-surface);
   border: 1px solid var(--ap-line);
   border-radius: var(--ap-radius);
-  padding: 10px 12px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .ap-tree-title {
-  font-weight: 650;
+  font-weight: 600;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
 .ap-tree-radio {
-  margin-left: 12px;
-  padding: 8px 10px;
+  margin-left: 10px;
+  padding: 8px 11px;
   border: 1px solid var(--ap-line);
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--ap-surface-2);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .ap-tree-radio-title {
@@ -278,17 +330,18 @@ code,
 }
 
 .ap-tree-station {
-  margin-left: 12px;
-  padding: 3px 6px;
-  border-radius: 6px;
+  margin-left: 10px;
+  padding: 4px 8px;
+  border-radius: 8px;
   background: var(--ap-chip);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 .ap-tree-empty {
-  margin-left: 12px;
+  margin-left: 10px;
   color: var(--ap-muted);
   font-size: 11.5px;
 }
@@ -304,11 +357,12 @@ code,
   width: 100%;
   border-collapse: collapse;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .ap-table th,
 .ap-table td {
-  padding: 7px 9px;
+  padding: 8px 11px;
   text-align: left;
   border-bottom: 1px solid var(--ap-line);
   white-space: nowrap;
@@ -331,7 +385,7 @@ code,
 
 @media (max-width: 640px) {
   .ap-shell {
-    padding: 10px;
+    padding: 2px 0 8px;
   }
 
   .ap-header {

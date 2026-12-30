@@ -110,7 +110,14 @@
       return;
     }
     var msg = ev.data;
-    if (!msg || typeof msg !== 'object' || msg.type !== 'zora-module-response') {
+    if (!msg || typeof msg !== 'object') {
+      return;
+    }
+    if (msg.type === 'zora-theme' && (msg.mode === 'dark' || msg.mode === 'light')) {
+      document.documentElement.setAttribute('data-theme', msg.mode);
+      return;
+    }
+    if (msg.type !== 'zora-module-response') {
       return;
     }
     var slot = pending[msg.requestId];
