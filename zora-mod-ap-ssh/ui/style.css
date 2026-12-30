@@ -1,7 +1,8 @@
 :root {
-  --ap-bg: transparent;
+  color-scheme: light;
+  --ap-bg: #F5F6F8;
   --ap-surface: #FFFFFF;
-  --ap-surface-2: #F4F5F7;
+  --ap-surface-2: #F0F2F5;
   --ap-ink: #111827;
   --ap-muted: #6B7280;
   --ap-line: rgba(17, 24, 39, 0.08);
@@ -18,9 +19,10 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --ap-bg: transparent;
-    --ap-surface: rgba(255, 255, 255, 0.035);
-    --ap-surface-2: rgba(255, 255, 255, 0.045);
+    color-scheme: dark;
+    --ap-bg: #16181D;
+    --ap-surface: #1D2026;
+    --ap-surface-2: #242830;
     --ap-ink: #F1F5F9;
     --ap-muted: rgba(226, 232, 240, 0.62);
     --ap-line: rgba(255, 255, 255, 0.085);
@@ -36,9 +38,10 @@
 }
 
 :root[data-theme="dark"] {
-  --ap-bg: transparent;
-  --ap-surface: rgba(255, 255, 255, 0.035);
-  --ap-surface-2: rgba(255, 255, 255, 0.045);
+  color-scheme: dark;
+  --ap-bg: #16181D;
+  --ap-surface: #1D2026;
+  --ap-surface-2: #242830;
   --ap-ink: #F1F5F9;
   --ap-muted: rgba(226, 232, 240, 0.62);
   --ap-line: rgba(255, 255, 255, 0.085);
