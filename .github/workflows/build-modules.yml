@@ -3,9 +3,21 @@ name: Build L2 Modules
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish GitHub Release with tarballs and index.json"
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: "Release tag override (defaults to v<version>)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -24,6 +36,11 @@ jobs:
             echo "CRLF found:"; echo "$bad"; exit 1
           fi
           echo "LF OK"
+
+      - name: Verify catalog signing canonical bytes
+        run: |
+          node --check scripts/sign-catalog.mjs
+          node scripts/sign-catalog.mjs selftest
 
       - name: Setup Rust stable & clippy
         run: |
@@ -120,22 +137,27 @@ jobs:
         run: |
           cargo build --release --target ${{ matrix.target }}
 
-      - name: Package tarball & SHA-256
+      - name: Package clean tarball, sign manifest & compute SHA-256
+        env:
+          ZORA_MODULE_SIGNING_KEY: ${{ secrets.ZORA_MODULE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          PKG=zora-mod-ap-ssh-${{ matrix.arch }}-musl
+          PKG="zora-mod-ap-ssh-${{ matrix.arch }}-musl"
           OUT="dist/$PKG"
           rm -rf "$OUT"
-          mkdir -p "$OUT/bin" "$OUT/ui" "$OUT/fixtures"
+          mkdir -p "$OUT/bin" "$OUT/ui"
           cp "zora-mod-ap-ssh/target/${{ matrix.target }}/release/zora-mod-ap-ssh" "$OUT/bin/"
           ${{ matrix.strip_cmd }} "$OUT/bin/zora-mod-ap-ssh"
           chmod 755 "$OUT/bin/zora-mod-ap-ssh"
           file "$OUT/bin/zora-mod-ap-ssh"
-          cp zora-mod-ap-ssh/manifest.json "$OUT/"
+          cp zora-mod-ap-ssh/manifest.json "$OUT/manifest.json"
           cp zora-mod-ap-ssh/ui/* "$OUT/ui/"
-          cp zora-mod-ap-ssh/tests/fixtures/* "$OUT/fixtures/"
-          chmod 644 "$OUT/manifest.json" "$OUT/ui/"* "$OUT/fixtures/"*
-          tar -C dist -czf "dist/$PKG.tar.gz" "$PKG"
+          chmod 644 "$OUT/manifest.json" "$OUT/ui/"*
+          # Recompute package_sha256 over the tarball payload (bin/ + ui/) and sign manifest.
+          node scripts/sign-catalog.mjs prepare-pkg --dir "$OUT" --key-env ZORA_MODULE_SIGNING_KEY --print-json
+          cp "$OUT/manifest.json" "dist/manifest-${{ matrix.arch }}.json"
+          # Pack manifest.json, bin/, ui/ at archive root (zorad extracts directly into stage_dir).
+          tar -C "$OUT" -czf "dist/$PKG.tar.gz" manifest.json bin ui
           (cd dist && sha256sum "$PKG.tar.gz" > "$PKG.tar.gz.sha256")
           ls -lh "dist/$PKG.tar.gz" "dist/$PKG.tar.gz.sha256"
 
@@ -146,3 +168,76 @@ jobs:
           path: |
             dist/zora-mod-ap-ssh-${{ matrix.arch }}-musl.tar.gz
             dist/zora-mod-ap-ssh-${{ matrix.arch }}-musl.tar.gz.sha256
+            dist/manifest-${{ matrix.arch }}.json
+
+  release:
+    name: Generate signed catalog & publish release
+    needs: build-musl
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download x86_64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: zora-mod-ap-ssh-x86_64-musl
+          path: dist
+
+      - name: Download aarch64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: zora-mod-ap-ssh-aarch64-musl
+          path: dist
+
+      - name: Build & sign catalog index.json
+        env:
+          ZORA_MODULE_SIGNING_KEY: ${{ secrets.ZORA_MODULE_SIGNING_KEY }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('zora-mod-ap-ssh/manifest.json','utf8')).version)")
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "$INPUT_RELEASE_TAG" ]; then
+            TAG="$INPUT_RELEASE_TAG"
+          else
+            TAG="v${VERSION}"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          node scripts/sign-catalog.mjs build-index \
+            --out dist/index.json \
+            --manifest zora-mod-ap-ssh/manifest.json \
+            --base-url "$BASE_URL" \
+            --homepage "https://github.com/${{ github.repository }}" \
+            --key-env ZORA_MODULE_SIGNING_KEY \
+            --artifact "x86_64=dist/zora-mod-ap-ssh-x86_64-musl.tar.gz:dist/manifest-x86_64.json" \
+            --artifact "aarch64=dist/zora-mod-ap-ssh-aarch64-musl.tar.gz:dist/manifest-aarch64.json"
+          cat dist/index.json
+
+      - name: Upload catalog bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zora-modules-catalog
+          path: |
+            dist/zora-mod-ap-ssh-x86_64-musl.tar.gz
+            dist/zora-mod-ap-ssh-x86_64-musl.tar.gz.sha256
+            dist/zora-mod-ap-ssh-aarch64-musl.tar.gz
+            dist/zora-mod-ap-ssh-aarch64-musl.tar.gz.sha256
+            dist/index.json
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          files: |
+            dist/zora-mod-ap-ssh-x86_64-musl.tar.gz
+            dist/zora-mod-ap-ssh-x86_64-musl.tar.gz.sha256
+            dist/zora-mod-ap-ssh-aarch64-musl.tar.gz
+            dist/zora-mod-ap-ssh-aarch64-musl.tar.gz.sha256
+            dist/index.json

@@ -36,7 +36,7 @@ use crate::ssh::{
 };
 
 pub const MODULE_ID: &str = "zora.ap.ssh";
-pub const MODULE_VERSION: &str = "0.1.0";
+pub const MODULE_VERSION: &str = "0.1.1";
 pub const MANIFEST_JSON: &str = include_str!("../manifest.json");
 
 const APS_REL: &str = "data/aps.json";
@@ -369,6 +369,11 @@ impl ApModule {
             }
             Some(_) => return Err(ModuleError::einval("ifaces must be an array of strings")),
         };
+        let clear_key_file = match obj.get("clear_key_file") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(ModuleError::einval("clear_key_file must be boolean")),
+        };
         let key_file = match obj.get("key_file") {
             None | Some(Value::Null) => None,
             Some(Value::String(raw)) if raw.trim().is_empty() => None,
@@ -385,7 +390,7 @@ impl ApModule {
             Some(Value::String(raw)) => Some(raw.clone()),
             Some(_) => return Err(ModuleError::einval("model must be a string")),
         };
-        let cfg = ApConfig {
+        let mut cfg = ApConfig {
             id,
             name,
             host,
@@ -399,8 +404,16 @@ impl ApModule {
         }
         .validate()?;
         if let Some(existing) = self.aps.iter_mut().find(|ap| ap.id == cfg.id) {
+            if clear_key_file {
+                cfg.key_file = None;
+            } else if cfg.key_file.is_none() {
+                cfg.key_file = existing.key_file.clone();
+            }
             *existing = cfg.clone();
         } else {
+            if clear_key_file {
+                cfg.key_file = None;
+            }
             if self.aps.len() >= MAX_APS {
                 return Err(ModuleError::einval(format!(
                     "too many APs (max {MAX_APS})"
@@ -1636,6 +1649,69 @@ mod tests {
             WireResponse::Read { data } => assert_eq!(data["count"], json!(0)),
             other => panic!("unexpected list response: {other:?}"),
         }
+    }
+
+    #[test]
+    fn upsert_preserves_key_file_unless_cleared() {
+        let td = TempRoot::new("upsert-preserve-key");
+        let mut module = ApModule::new(ApModuleConfig::new(&td.0));
+        let ctx = ModuleContext::new(&td.0, MODULE_ID);
+        module.start(&ctx).expect("start");
+
+        let _ = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "ap_upsert".into(),
+                params: json!({
+                    "id": "ap-edit",
+                    "name": "Initial",
+                    "host": "192.0.2.30",
+                    "user": "zora-lab",
+                    "key_file": "data/id_ed25519"
+                }),
+            },
+        );
+        assert_eq!(module.configured_aps()[0].key_file.as_deref(), Some("id_ed25519"));
+
+        // Omitted, null, and empty string must all preserve the existing key_file.
+        for patch in [
+            json!({"id": "ap-edit", "name": "Omitted", "host": "192.0.2.30", "user": "zora-lab"}),
+            json!({"id": "ap-edit", "name": "Null", "host": "192.0.2.30", "user": "zora-lab", "key_file": null}),
+            json!({"id": "ap-edit", "name": "Empty", "host": "192.0.2.30", "user": "zora-lab", "key_file": "  "}),
+        ] {
+            let resp = handle_request(
+                &mut module,
+                &WireRequest::Write {
+                    action: "ap_upsert".into(),
+                    params: patch,
+                },
+            );
+            match resp {
+                WireResponse::Write { data } => assert_eq!(data["ap"]["key_configured"], json!(true)),
+                other => panic!("unexpected preserve response: {other:?}"),
+            }
+            assert_eq!(module.configured_aps()[0].key_file.as_deref(), Some("id_ed25519"));
+        }
+
+        // clear_key_file: true explicitly removes the stored key_file.
+        let cleared = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "ap_upsert".into(),
+                params: json!({
+                    "id": "ap-edit",
+                    "name": "Cleared",
+                    "host": "192.0.2.30",
+                    "user": "zora-lab",
+                    "clear_key_file": true
+                }),
+            },
+        );
+        match cleared {
+            WireResponse::Write { data } => assert_eq!(data["ap"]["key_configured"], json!(false)),
+            other => panic!("unexpected clear response: {other:?}"),
+        }
+        assert_eq!(module.configured_aps()[0].key_file, None);
     }
 
     #[test]

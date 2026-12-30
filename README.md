@@ -6,7 +6,7 @@ Official and community **L2 hot-loadable modules** for [Zora](https://github.com
 
 | ID | Package | Version | Description |
 |---|---|---|---|
-| `zora.ap.ssh` | [`zora-mod-ap-ssh`](./zora-mod-ap-ssh) | `0.1.0` | Read-only-by-default AP SSH telemetry (`qca_wlanconfig` RD08 + `iw nl80211`), MLO/radio/station UI |
+| `zora.ap.ssh` | [`zora-mod-ap-ssh`](./zora-mod-ap-ssh) | `0.1.1` | Read-only-by-default AP SSH telemetry (`qca_wlanconfig` RD08 + `iw nl80211`), MLO/radio/station UI |
 
 ## Hot-Loading onto OpenWrt
 

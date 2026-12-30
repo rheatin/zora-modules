@@ -121,6 +121,56 @@ fn new_station(ap_id: &str, iface: &str, mac: String, band_hint: Option<&str>) -
     }
 }
 
+fn normalize_qca_mode(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    if s.starts_with("ieee80211_mode_") {
+        if s.contains("11be") || s.contains("eht") {
+            return Some("11be".to_string());
+        }
+        if s.contains("11ax") || s.contains("he") {
+            return Some("11ax".to_string());
+        }
+        if s.contains("11ac") || s.contains("vht") {
+            return Some("11ac".to_string());
+        }
+        if s.contains("11n") || s.contains("ht") {
+            return Some("11n".to_string());
+        }
+        if s.contains("11g") {
+            return Some("11g".to_string());
+        }
+        if s.contains("11b") {
+            return Some("11b".to_string());
+        }
+        if s.contains("11a") {
+            return Some("11a".to_string());
+        }
+        return Some(s);
+    }
+    match s.as_str() {
+        "11be" | "eht" => Some("11be".to_string()),
+        "11ax" | "he" => Some("11ax".to_string()),
+        "11ac" | "vht" => Some("11ac".to_string()),
+        "11n" | "11na" | "11ng" | "ht" => Some("11n".to_string()),
+        "11g" => Some("11g".to_string()),
+        "11b" => Some("11b".to_string()),
+        "11a" => Some("11a".to_string()),
+        _ => None,
+    }
+}
+
+fn parse_nss(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let val = s.parse::<u32>().ok()?;
+    (1..=8).contains(&val).then_some(val)
+}
+
 fn apply_column(station: &mut ApStation, column: &str, value: &str) {
     let value = value.trim();
     if value.is_empty() {
@@ -158,13 +208,13 @@ fn apply_column(station: &mut ApStation, column: &str, value: &str) {
             station.assoc_time_sec = parse_assoc_time_sec(value);
         }
         "MODE" => {
-            station.mode = Some(value.to_ascii_lowercase());
+            station.mode = normalize_qca_mode(value);
         }
         "RXNSS" => {
-            station.rx_nss = parse_u32_token(value);
+            station.rx_nss = parse_nss(value);
         }
         "TXNSS" => {
-            station.tx_nss = parse_u32_token(value);
+            station.tx_nss = parse_nss(value);
         }
         "PSMODE" | "PS" => {
             station.ps_mode = Some(value.to_string());
@@ -269,8 +319,45 @@ pub fn parse_wlanconfig_list_sta(
                 }
                 let mut station = new_station(ap_id, iface, mac, band_hint);
                 let columns = header.as_ref().unwrap_or(&default_cols);
+                // Real RD08 output prints multi-token `IEs` flags (e.g. `RSN WME`)
+                // before `MODE`, shifting `MODE`/`RXNSS`/`TXNSS`/`PSMODE` right.
+                // Re-anchor columns after `MODE` onto the real mode token.
+                let mode_header_idx = columns.get("MODE").copied();
+                let assoc_idx = columns
+                    .get("ASSOCTIME")
+                    .or_else(|| columns.get("ASSOC"))
+                    .copied();
+                let mode_shift: isize = if let Some(m_idx) = mode_header_idx {
+                    if tokens.get(m_idx).and_then(|t| normalize_qca_mode(t)).is_some() {
+                        0
+                    } else {
+                        let scan_start = assoc_idx
+                            .map(|a| a.saturating_add(1).min(m_idx))
+                            .unwrap_or(m_idx);
+                        tokens
+                            .iter()
+                            .enumerate()
+                            .skip(scan_start)
+                            .find(|(_, t)| normalize_qca_mode(t).is_some())
+                            .map(|(found, _)| found as isize - m_idx as isize)
+                            .unwrap_or(0)
+                    }
+                } else {
+                    0
+                };
                 for (column, idx) in columns {
-                    if let Some(value) = tokens.get(*idx) {
+                    let target_idx = match mode_header_idx {
+                        Some(m_idx) if *idx >= m_idx && mode_shift != 0 => {
+                            let shifted = *idx as isize + mode_shift;
+                            if shifted >= 0 {
+                                shifted as usize
+                            } else {
+                                continue;
+                            }
+                        }
+                        _ => *idx,
+                    };
+                    if let Some(value) = tokens.get(target_idx) {
                         apply_column(&mut station, column, value);
                     }
                 }
@@ -375,5 +462,44 @@ mod tests {
         assert_eq!(partial.len(), 1);
         assert_eq!(partial[0].rssi, Some(-42));
         assert_eq!(partial[0].mode, None);
+    }
+
+    #[test]
+    fn shifted_rd08_ies_row_never_emits_wme_or_80211_nss() {
+        let output = "\
+ADDR AID CHAN TXRATE RXRATE RSSI MINRSSI MAXRSSI IDLE TXSEQ RXSEQ CAPS XCAPS ACAPS ERP STATE MAXRATE(DOT11) HTCAPS VHTCAPS ASSOCTIME IEs MODE RXNSS TXNSS PSMODE
+02:00:00:00:00:10 1 36 2401M 1201M -45 -52 -39 0 1 2 EPSs 0 0 0 0 0 AWPSM 0 0:08:15 RSN WME IEEE80211_MODE_11BEA_EHT160 2 2 0
+ADDR=02:00:00:00:00:10
+SNR=38
+Operating band=5GHz
+MLO=2 links
+";
+        let stations = parse_wlanconfig_list_sta(output, "rd08", "ath0", None);
+        assert_eq!(stations.len(), 1);
+        let s = &stations[0];
+        assert_eq!(s.mac, "02:00:00:00:00:10");
+        assert_eq!(s.chan, Some(36));
+        assert_eq!(s.txrate.as_deref(), Some("2401M"));
+        assert_eq!(s.rxrate.as_deref(), Some("1201M"));
+        assert_eq!(s.rssi, Some(-45));
+        assert_eq!(s.min_rssi, Some(-52));
+        assert_eq!(s.max_rssi, Some(-39));
+        assert_eq!(s.assoc_time.as_deref(), Some("0:08:15"));
+        assert_eq!(s.assoc_time_sec, Some(495));
+        assert_eq!(s.mode.as_deref(), Some("11be"));
+        assert_eq!(s.rx_nss, Some(2));
+        assert_eq!(s.tx_nss, Some(2));
+        assert_eq!(s.ps_mode.as_deref(), Some("0"));
+        assert_eq!(s.snr, Some(38.0));
+        assert_eq!(s.band.as_deref(), Some("5GHz"));
+        assert_eq!(s.mlo.as_deref(), Some("2 links"));
+
+        // Direct column guards reject bogus values even when unshifted.
+        let bogus = "ADDR AID CHAN TXRATE RXRATE RSSI MINRSSI MAXRSSI ASSOCTIME MODE RXNSS TXNSS PSMODE\n\
+02:00:00:00:00:11 2 6 573M 286M -58 -64 -50 0:02:10 WME IEEE80211_MODE_11AXG_HE40 80211 9\n";
+        let s2 = &parse_wlanconfig_list_sta(bogus, "rd08", "ath1", Some("2.4GHz"))[0];
+        assert_eq!(s2.mode.as_deref(), Some("11ax"));
+        assert_eq!(s2.rx_nss, None);
+        assert_eq!(s2.tx_nss, None);
     }
 }

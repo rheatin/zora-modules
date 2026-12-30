@@ -1,6 +1,6 @@
 [package]
 name = "zora-mod-ap-ssh"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "Zora L2 hot-loadable access-point SSH telemetry module (Qualcomm RD08 wlanconfig + iw nl80211)"
@@ -11,4 +11,4 @@ description = "Zora L2 hot-loadable access-point SSH telemetry module (Qualcomm 
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-zora-module = { git = "https://github.com/rheatin/Zora.git", rev = "5acb91c" }
+zora-module = { git = "https://github.com/rheatin/Zora.git", rev = "2bad43b" }

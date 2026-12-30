@@ -480,10 +480,12 @@ pub fn parse_iw_dev(output: &str, ap_id: &str) -> Vec<ApRadio> {
         }
         if let Some(rest) = line.strip_prefix("mld_addr ") {
             if let Some(mac) = normalize_mac_token(rest.trim()) {
-                radio.mld_addr = Some(mac);
+                if mac != "00:00:00:00:00:00" {
+                    radio.mld_addr = Some(mac);
+                }
             } else {
                 let v = rest.trim();
-                if !v.is_empty() {
+                if !v.is_empty() && v != "00:00:00:00:00:00" {
                     radio.mld_addr = Some(v.to_string());
                 }
             }
@@ -512,7 +514,31 @@ pub fn parse_iw_dev(output: &str, ap_id: &str) -> Vec<ApRadio> {
     if let Some(last) = current.take() {
         radios.push(last);
     }
-    radios
+    filter_visible_radios(radios)
+}
+
+fn is_internal_radio_iface(iface: &str) -> bool {
+    let lower = iface.trim().to_ascii_lowercase();
+    lower.starts_with("wifi")
+        || lower.starts_with("bh")
+        || lower.starts_with("hostap")
+        || lower.starts_with("mld-")
+}
+
+/// Filter internal non-SSID/helper interfaces when user-facing SSIDs exist.
+pub fn filter_visible_radios(radios: Vec<ApRadio>) -> Vec<ApRadio> {
+    let has_user_ssids = radios.iter().any(|r| {
+        !is_internal_radio_iface(&r.iface)
+            && r.ssid.as_deref().is_some_and(|s| !s.trim().is_empty())
+    });
+    if has_user_ssids {
+        radios
+            .into_iter()
+            .filter(|r| !is_internal_radio_iface(&r.iface))
+            .collect()
+    } else {
+        radios
+    }
 }
 
 fn parse_iw_channel_line(rest: &str, radio: &mut ApRadio) {
@@ -596,7 +622,11 @@ pub fn parse_health_output(ap_id: &str, driver: &str, output: &str) -> ApHealth 
         }
         match section {
             "uptime" => parse_uptime_line(line, &mut health),
-            "free" => parse_free_line(line, &mut health),
+            "free" => {
+                if !parse_meminfo_line(line, &mut health) {
+                    parse_free_line(line, &mut health);
+                }
+            }
             "thermal" => parse_thermal_line(line, &mut health),
             _ => {
                 // Tolerant fallback for raw concatenated command output.
@@ -604,10 +634,17 @@ pub fn parse_health_output(ap_id: &str, driver: &str, output: &str) -> ApHealth 
                     parse_uptime_line(line, &mut health);
                 } else if line.starts_with("Mem:") {
                     parse_free_line(line, &mut health);
+                } else if parse_meminfo_line(line, &mut health) {
                 } else if !saw_marker {
                     parse_thermal_line(line, &mut health);
                 }
             }
+        }
+    }
+
+    if health.memory_used_mb.is_none() {
+        if let (Some(total), Some(avail)) = (health.memory_total_mb, health.memory_available_mb) {
+            health.memory_used_mb = Some(total.saturating_sub(avail));
         }
     }
 
@@ -714,14 +751,54 @@ fn parse_free_line(line: &str, health: &mut ApHealth) {
     }
     let tokens: Vec<&str> = line.split_whitespace().collect();
     // Mem: total used free shared buff/cache available
+    // BusyBox `free` on RD08 ignores `-m` and reports kB; detect once from total.
+    let total_raw = tokens.get(1).and_then(|v| v.parse::<u64>().ok());
+    let is_kb = total_raw.is_some_and(|t| t > 16_384);
+    let to_mb = |v: u64| if is_kb { v / 1024 } else { v };
     if tokens.len() >= 3 {
-        health.memory_total_mb = tokens[1].parse::<u64>().ok();
-        health.memory_used_mb = tokens[2].parse::<u64>().ok();
+        health.memory_total_mb = total_raw.map(to_mb);
+        health.memory_used_mb = tokens[2].parse::<u64>().ok().map(to_mb);
     }
     if tokens.len() >= 7 {
-        health.memory_available_mb = tokens[6].parse::<u64>().ok();
+        health.memory_available_mb = tokens[6].parse::<u64>().ok().map(to_mb);
     } else if tokens.len() >= 4 {
-        health.memory_available_mb = tokens[3].parse::<u64>().ok();
+        health.memory_available_mb = tokens[3].parse::<u64>().ok().map(to_mb);
+    }
+}
+
+fn parse_meminfo_line(line: &str, health: &mut ApHealth) -> bool {
+    let (key, rest) = match line.split_once(':') {
+        Some((k, r)) => (k.trim(), r.trim()),
+        None => return false,
+    };
+    let mut parts = rest.split_whitespace();
+    let Some(val) = parts.next().and_then(|v| v.parse::<u64>().ok()) else {
+        return false;
+    };
+    let unit = parts.next().unwrap_or("kB").to_ascii_lowercase();
+    let mb = if unit == "kb" {
+        val / 1024
+    } else if unit == "b" {
+        val / (1024 * 1024)
+    } else {
+        val
+    };
+    match key {
+        "MemTotal" => {
+            health.memory_total_mb = Some(mb);
+            true
+        }
+        "MemAvailable" => {
+            health.memory_available_mb = Some(mb);
+            true
+        }
+        "MemFree" => {
+            if health.memory_available_mb.is_none() {
+                health.memory_available_mb = Some(mb);
+            }
+            true
+        }
+        _ => false,
     }
 }
 
@@ -819,5 +896,70 @@ mod tests {
             " 12:34:56 up 2 days, 15 min, load average: 0.1, 0.2, 0.3\n",
         );
         assert_eq!(h.uptime_sec, Some(2 * 86400 + 15 * 60));
+    }
+
+    #[test]
+    fn health_converts_kb_free_and_meminfo_to_mb() {
+        let h_free = parse_health_output(
+            "rd08",
+            "qca_wlanconfig",
+            "__ZORA_FREE__\nMem: 524288 12288 131072 0 102400 262144\n",
+        );
+        assert_eq!(h_free.memory_total_mb, Some(512));
+        // Unit is decided from total (524288 kB), so used (12288 kB) still converts cleanly.
+        assert_eq!(h_free.memory_used_mb, Some(12));
+        assert_eq!(h_free.memory_available_mb, Some(256));
+
+        let h_meminfo = parse_health_output(
+            "rd08",
+            "qca_wlanconfig",
+            "__ZORA_FREE__\nMemTotal: 1048576 kB\nMemFree: 262144 kB\nMemAvailable: 786432 kB\n",
+        );
+        assert_eq!(h_meminfo.memory_total_mb, Some(1024));
+        assert_eq!(h_meminfo.memory_available_mb, Some(768));
+        assert_eq!(h_meminfo.memory_used_mb, Some(256));
+    }
+
+    #[test]
+    fn iw_dev_filters_internal_helpers_and_omits_zero_mld_addr() {
+        let sample = "\
+phy#0
+\tInterface wifi0
+\t\taddr 02:00:00:00:01:00
+\t\ttype AP
+\tInterface bh0
+\t\taddr 02:00:00:00:01:01
+\t\tssid MiMesh-BH
+\t\ttype AP
+\tInterface hostap0
+\t\taddr 02:00:00:00:01:02
+\t\ttype AP
+\tInterface mld-0
+\t\taddr 02:00:00:00:01:03
+\t\ttype AP
+\tInterface ath0
+\t\taddr 02:00:00:00:01:10
+\t\tssid Home-5G
+\t\ttype AP
+\t\tchannel 36 (5180 MHz), width: 160 MHz, center1: 5250 MHz
+\t\tmld_addr 00:00:00:00:00:00
+\tInterface ath1
+\t\taddr 02:00:00:00:01:11
+\t\tssid Home-24G
+\t\ttype AP
+\t\tchannel 6 (2437 MHz), width: 40 MHz, center1: 2447 MHz
+\t\tmld_addr 02:00:00:00:01:ff
+";
+        let radios = parse_iw_dev(sample, "rd08");
+        assert_eq!(radios.len(), 2);
+        assert_eq!(radios[0].iface, "ath0");
+        assert_eq!(radios[0].mld_addr, None);
+        assert_eq!(radios[1].iface, "ath1");
+        assert_eq!(radios[1].mld_addr.as_deref(), Some("02:00:00:00:01:ff"));
+
+        // When no user-facing SSIDs exist, helper interfaces are retained.
+        let helpers_only = "phy#0\n\tInterface wifi0\n\t\ttype AP\n\tInterface mld-0\n\t\ttype AP\n";
+        let kept = parse_iw_dev(helpers_only, "rd08");
+        assert_eq!(kept.len(), 2);
     }
 }

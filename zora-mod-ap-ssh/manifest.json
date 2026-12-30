@@ -1,12 +1,16 @@
 {
   "id": "zora.ap.ssh",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "l2",
+  "scope": "remote",
+  "min_zorad_version": "4.4.0",
+  "display_name": "AP SSH",
+  "description": "Read-only AP health, radio, MLO and client telemetry over SSH",
   "read_actions": ["ap_list", "ap_health", "ap_radios", "ap_stations"],
   "write_actions": ["ap_upsert", "ap_remove", "sta_kick", "led_set"],
   "allowed_paths": ["data"],
   "ui_entry": "ui/index.html",
-  "sha256": "5b90eb48a5a46de4bd2e59238f1d27ec2d903dd107c406d7374b41b4069b0229",
+  "sha256": "99e2aaf8df5f3e0f84fe5b2db2ddafe12257a4a58dcc12221507bbc487ac13e9",
   "signature": null,
   "limits": {
     "mem_mb": 32,
