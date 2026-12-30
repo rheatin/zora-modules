@@ -1,26 +1,79 @@
 # zora-modules
 
-Official and community **L2 hot-loadable modules** for [Zora](https://github.com/rheatin/Zora) (`zorad` v4.4+).
+Official **Ed25519-signed L2 hot-loadable modules** for [Zora](https://github.com/rheatin/Zora) (`zorad` v4.4+).
 
-## Modules
+This repository is physically decoupled from the Zora host core (`rheatin/Zora`) so plugins can iterate, build static `musl` binaries (`x86_64` / `aarch64`), sign releases, and ship native LuCI Bento cards independently without rebuilding `zorad` or touching the router firewall.
 
-| ID | Package | Version | Description |
+## Available Modules
+
+| ID | Package | Latest | Description |
 |---|---|---|---|
-| `zora.ap.ssh` | [`zora-mod-ap-ssh`](./zora-mod-ap-ssh) | `0.1.1` | Read-only-by-default AP SSH telemetry (`qca_wlanconfig` RD08 + `iw nl80211`), MLO/radio/station UI |
+| `zora.ap.ssh` | [`zora-mod-ap-ssh`](./zora-mod-ap-ssh) | `0.1.2` | Read-only-by-default AP SSH telemetry (`qca_wlanconfig` RD08 + `iw nl80211`), UniFi-style `APs` Bento card (health KPIs, radio load bars, collapsed station list, `List \| Flow` topology), and wireless link badges (`6G/5G/2.4G` / `LAN`) published to Zora's `Clients` card |
 
-## Hot-Loading onto OpenWrt
+## Install from Zora UI (Recommended)
 
-Download the matching `*-<arch>-musl.tar.gz` artifact from GitHub Actions, verify its `.sha256`, and install:
+Zora ships with the official catalog URL pre-configured:
 
-1. Extract `manifest.json` -> `/etc/zora/modules.d/<id>.json` (`chmod 644`)
-2. Extract `bin/<binary>` -> `/etc/zora/modules/<id>/bin/<binary>` (`chmod 755`)
-3. Extract `ui/*` -> `/www/luci-static/zora-modules/<id>/ui/*` (`chmod 644`, dirs `755`)
-4. Start the L2 binary with `--socket /tmp/run/zora-modules/<id>.sock` (OpenWrt `/run` and `/var` are symlinks to `/tmp/run`)
-5. Trigger hot reload without restarting `zorad`:
+```
+https://github.com/rheatin/zora-modules/releases/latest/download/index.json
+```
+
+1. Open Zora → **Settings → Modules** (`设置 → 模块`).
+2. Click **Browse Catalog** (`浏览目录`) — Zora fetches `index.json` on demand (never auto-polls in the background).
+3. Click **Install** (or **Upgrade**) on a module.
+4. `zorad` automatically verifies the **SHA-256** digest and **Ed25519** signature, extracts:
+   - `manifest.json` → `/etc/zora/modules.d/<id>.json` (`0644`)
+   - `bin/<binary>` → `/etc/zora/modules/<id>/bin/<binary>` (`0755`)
+   - `ui/*` → `/www/luci-static/zora-modules/<id>/ui/*` (`0644`)
+   - `luci/*.js` → `/www/luci-static/resources/zora/modules/*.js` (`0644`, **official signed sources only**)
+5. Starts the isolated L2 module service via procd on `/tmp/run/zora-modules/<id>.sock` and reloads without restarting `zorad`.
+
+> **Uninstall & Rollback**: Uninstalling preserves `/etc/zora/modules/<id>/data/` by default. Version history lets you switch or roll back to previous releases directly from **Settings → Modules → Versions**.
+
+## Manual Install (CLI / Offline)
+
+Download the matching `*-<arch>-musl.tar.gz` and `.sha256` from [GitHub Releases](https://github.com/rheatin/zora-modules/releases/latest), verify the checksum, then:
+
+1. Extract `manifest.json` → `/etc/zora/modules.d/<id>.json` (`chmod 644`)
+2. Extract `bin/<binary>` → `/etc/zora/modules/<id>/bin/<binary>` (`chmod 755`)
+3. Extract `ui/*` → `/www/luci-static/zora-modules/<id>/ui/*` (`chmod 644`, dirs `755`)
+4. *(Optional, official signed only)* Extract `luci/*.js` → `/www/luci-static/resources/zora/modules/*.js` (`chmod 644`)
+5. Start the L2 binary with `--socket /tmp/run/zora-modules/<id>.sock` (on OpenWrt `/run` and `/var` symlink to `/tmp/run`)
+6. Trigger hot reload without restarting `zorad`:
 
 ```sh
 ubus call zora.core module_manage '{"op":"reload"}'
 ubus call zora.core module_list
 ```
 
-> Unsigned dev modules require `/etc/zora/modules.d/.allow_unsigned` (fail-closed by default). Never store plaintext AP passwords in the repo or config files.
+## Package Layout
+
+Each signed release tarball (`<pkg>-<version>-<arch>-musl.tar.gz`) contains:
+
+```text
+manifest.json          # id, kind ("l2"), version, min_zorad_version, permissions, ui_module, sha256
+bin/<binary>           # Stripped static musl binary communicating over UDS (SO_PEERCRED)
+ui/                    # CSP-sandboxed static UI assets (optional)
+luci/<name>.js         # Zero-build LuCI Bento card / settings drawer module (optional, official-signed only)
+```
+
+## Security Model
+
+- **Fail-closed signing**: Unsigned modules are rejected by default. Local dev builds require explicitly creating `/etc/zora/modules.d/.allow_unsigned`.
+- **Native UI trust boundary**: Only packages verified by the built-in **Official** Ed25519 public key may hot-deliver `luci/*.js` into `/www/luci-static/resources/zora/modules/`. Custom third-party catalog sources must supply a trusted 64-hex Ed25519 pubkey or be manually confirmed as unsigned (no `luci/*.js` delivery).
+- **Least privilege**: Modules declare exact `read_actions` and `write_actions` in `manifest.json`; `zorad` enforces action allowlists and request timeouts.
+- **No secrets in git**: Never store plaintext AP passwords, private SSH keys, real LAN IPs/MACs, or Ed25519 signing keys in this repository.
+
+## Adding a New Module
+
+1. Create a crate directory (e.g. `zora-mod-foo/`) following [`zora-mod-ap-ssh`](./zora-mod-ap-ssh).
+2. Define `manifest.json` with `id`, `kind: "l2"`, `version` (matching `Cargo.toml`), `min_zorad_version`, `read_actions`/`write_actions`, `ui_module`, and updated payload `sha256`.
+3. Provide unit tests and verify:
+   ```sh
+   cargo test --manifest-path zora-mod-foo/Cargo.toml
+   cargo clippy --manifest-path zora-mod-foo/Cargo.toml --all-targets -- -D warnings
+   node --check zora-mod-foo/luci/*.js
+   ```
+4. Tag a release to trigger the CI workflow that cross-compiles static `musl` tarballs, signs them with Ed25519, and updates `index.json`.
+
+See the host SDK contract at [`rheatin/Zora/docs/module-sdk.md`](https://github.com/rheatin/Zora/blob/main/docs/module-sdk.md).
