@@ -408,8 +408,11 @@ return baseclass.extend({
 		if (pill) {
 			var pillCls = onlineCnt === 0 ? '' : (maxTemp >= 80 ? 'is-danger' : (maxTemp >= 65 || onlineCnt < aps.length ? 'is-warn' : 'is-ok'));
 			pill.className = 'badge-pill mono tabular' + (pillCls ? ' ' + pillCls : '');
-			var bits = [aps.length + ' AP', stations.length + (en ? ' sta' : ' 终端')];
-			if (maxTemp > 0) bits.push(Math.round(maxTemp) + '°C');
+			var bits = [];
+			if (onlineCnt === 0) bits.push(en ? 'Offline' : '离线');
+			else if (aps.length === 1) bits.push(en ? 'Online' : '在线');
+			else bits.push(onlineCnt + '/' + aps.length + (en ? ' online' : ' 在线'));
+			if (maxTemp >= 65) bits.push(Math.round(maxTemp) + '°C');
 			if (d.fixtureMode) bits.push(en ? 'Demo' : '演示');
 			pill.textContent = bits.join(' · ');
 		}
