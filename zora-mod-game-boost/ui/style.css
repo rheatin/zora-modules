@@ -260,6 +260,44 @@ code,
   overflow-wrap: anywhere;
 }
 
+.gb-qos-kv {
+  gap: 6px;
+  padding: 10px 14px;
+}
+
+.gb-kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.gb-kv-key {
+  color: var(--gb-muted);
+  flex-shrink: 0;
+}
+
+.gb-kv-val {
+  color: var(--gb-ink);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.gb-kv-val.is-ok {
+  color: var(--gb-ok);
+}
+
+.gb-kv-val.is-warn {
+  color: var(--gb-warn);
+}
+
+.gb-kv-val.is-muted {
+  color: var(--gb-muted);
+  font-weight: 400;
+}
+
 .gb-config-card {
   gap: 10px;
 }

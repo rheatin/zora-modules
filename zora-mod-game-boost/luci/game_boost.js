@@ -131,18 +131,57 @@ function renderTagBadgesHtml(labelRaw, appRaw, fallbackRaw) {
 	return html;
 }
 
+function normalizeQosConsumer(raw) {
+	var o = asObject(raw);
+	var kind = String(o.kind || 'none').trim().toLowerCase() || 'none';
+	var active = o.active === true;
+	var detail = String(o.detail || '').trim() || 'No DSCP-aware QoS shaper detected';
+	return { kind: kind, active: active, detail: detail };
+}
+
+function qosConsumerMeta(raw) {
+	var qc = normalizeQosConsumer(raw);
+	if (qc.active) {
+		return {
+			active: true,
+			kind: qc.kind,
+			cls: 'is-ok',
+			text: qc.detail
+		};
+	}
+	if (qc.kind === 'cake_besteffort') {
+		return {
+			active: false,
+			kind: qc.kind,
+			cls: 'is-warn',
+			text: L('CAKE besteffort（忽略 DSCP EF），仅打标不排队', 'CAKE besteffort (ignores DSCP EF) — tagging only, no queue priority')
+		};
+	}
+	return {
+		active: false,
+		kind: qc.kind,
+		cls: 'is-warn',
+		text: L('未检测到 QoSmate / SQM CAKE (diffserv)，仅打标不排队', 'No QoSmate / SQM CAKE (diffserv) detected — tagging only, no queue priority')
+	};
+}
+
 function nftStatusMeta(live, cfg) {
 	var raw = String((live && live.nft_status) || '').trim().toLowerCase();
 	var enabled = live && typeof live.enabled === 'boolean' ? live.enabled : (cfg && typeof cfg.enabled === 'boolean' ? cfg.enabled : true);
 	var autoTag = live && typeof live.auto_tag_ef === 'boolean' ? live.auto_tag_ef : (cfg && typeof cfg.auto_tag_ef === 'boolean' ? cfg.auto_tag_ef : true);
-	if (raw === 'active' || raw === 'ok' || raw === 'enabled' || raw === 'applied' || raw === 'ready') {
-		return { cls: 'is-ok', text: L('EF 精准加标生效', 'EF Tagging Active'), raw: raw };
-	}
+	var hasQosField = !!(live && live.qos_consumer && typeof live.qos_consumer === 'object');
+	var qc = normalizeQosConsumer(live && live.qos_consumer);
 	if (raw === 'disabled' || raw === 'off' || raw === 'inactive' || raw === 'paused' || (!enabled || !autoTag)) {
 		return { cls: '', text: L('未启用', 'Disabled'), raw: raw || 'disabled' };
 	}
 	if (raw === 'unavailable' || raw === 'error' || raw === 'failed' || raw === 'missing' || raw === 'no_nft' || raw === 'no_wan') {
 		return { cls: 'is-warn', text: L('不可用', 'Unavailable'), raw: raw };
+	}
+	if (raw === 'active' || raw === 'ok' || raw === 'enabled' || raw === 'applied' || raw === 'ready') {
+		if (hasQosField && !qc.active) {
+			return { cls: 'is-warn', text: L('仅打标 EF · 缺少 QoS 队列', 'Tagging EF · No QoS Shaper'), raw: raw };
+		}
+		return { cls: 'is-ok', text: L('EF 精准加标生效', 'EF Tagging Active'), raw: raw };
 	}
 	if (raw) return { cls: 'is-warn', text: L('不可用', 'Unavailable') + ' (' + raw + ')', raw: raw };
 	return { cls: '', text: L('未启用', 'Disabled'), raw: '' };
@@ -164,6 +203,7 @@ function renderLiveInnerHtml(live, cfg) {
 	var lv = asObject(live);
 	var cf = asObject(cfg);
 	var st = nftStatusMeta(lv, cf);
+	var qm = qosConsumerMeta(lv.qos_consumer);
 	var wan = String(lv.wan_iface || cf.resolved_wan_iface || cf.wan_iface || 'auto');
 	var efPkts = Number(lv.ef_packets || 0);
 	var efBytes = Number(lv.ef_bytes || 0);
@@ -173,10 +213,23 @@ function renderLiveInnerHtml(live, cfg) {
 		'<div class="zora-compact-row" style="gap:8px;align-items:center;">' +
 			'<div class="zora-compact-main" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">' +
 				'<span class="badge-pill ' + st.cls + '"' + (st.raw ? (' title="' + esc(st.raw) + '"') : '') + '>' + esc(st.text) + '</span>' +
+				'<span class="badge-pill ' + qm.cls + '" title="' + esc(L('下游 QoS 消费队列实时探测', 'Live downstream QoS consumer probe')) + '">' + esc(L('QoS: ', 'QoS: ') + qm.text) + '</span>' +
 				'<span class="micro-pill mono">WAN ' + esc(wan) + '</span>' +
 				'<span class="micro-pill mono tabular" title="' + esc(L('累计 EF 命中包数与流量', 'Cumulative EF tagged packets & bytes')) + '">EF ' + esc(fmtCount(efPkts)) + ' pkts · ' + esc(fmtBytes(efBytes)) + '</span>' +
 			'</div>' +
 			'<span class="zora-muted-note mono" style="font-size:11px;white-space:nowrap;">' + esc(L('3s 实时轮询', '3s live poll')) + '</span>' +
+		'</div>';
+
+	var mechanismBar =
+		'<div class="zora-compact-row" style="flex-direction:column;align-items:stretch;gap:4px;font-size:11.5px;">' +
+			'<div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+				'<span class="zora-muted-note">' + esc(L('QoS 消费端', 'QoS Consumer')) + '</span>' +
+				'<span style="font-weight:500;color:' + (qm.active ? 'var(--ok)' : 'var(--warn)') + ';overflow-wrap:anywhere;">' + esc(qm.text) + '</span>' +
+			'</div>' +
+			'<div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+				'<span class="zora-muted-note">' + esc(L('实现方式', 'Mechanism')) + '</span>' +
+				'<span class="zora-muted-note" style="overflow-wrap:anywhere;">' + esc(L('直连对局 UDP 精准标 EF (90s 自动过期) · 代理流量与大包更新不参与', 'Direct UDP match flows tagged EF (90s expiry) · Proxied & bulk updates excluded')) + '</span>' +
+			'</div>' +
 		'</div>';
 
 	var flowsHtml = '';
@@ -214,7 +267,7 @@ function renderLiveInnerHtml(live, cfg) {
 		}).join('') + '</div>';
 	}
 
-	return statusBar + flowsHtml;
+	return statusBar + mechanismBar + flowsHtml;
 }
 
 function renderLearnedInnerHtml(items) {
@@ -347,12 +400,14 @@ function normalizeSnapshot(liveRes, statusRes, learnedRes) {
 	var sessionCount = (status.session_count != null && isFinite(Number(status.session_count)))
 		? Number(status.session_count)
 		: recentSessions.length;
+	var qosConsumer = normalizeQosConsumer(live.qos_consumer || status.qos_consumer);
 	return {
 		available: true,
 		enabled: enabled,
 		auto_tag_ef: autoTagEf,
 		wan_iface: wanIface,
 		nft_status: nftStatus,
+		qos_consumer: qosConsumer,
 		ef_packets: isFinite(efPackets) && efPackets > 0 ? efPackets : 0,
 		ef_bytes: isFinite(efBytes) && efBytes > 0 ? efBytes : 0,
 		active_flows: activeFlows,
@@ -385,22 +440,51 @@ function lookupClientName(ov, ipRaw) {
 
 function cardPillMeta(d) {
 	var activeCnt = asArray(d.active_flows).length;
-	if (activeCnt > 0) {
-		return { cls: 'badge-pill is-ok mono tabular', text: L('对局中 · ' + activeCnt + ' 流', 'In Match · ' + activeCnt) };
-	}
 	if (!d.enabled) {
 		return { cls: 'badge-pill', text: L('已停用', 'Paused') };
 	}
-	if (d.nft_status === 'active') {
-		return { cls: 'badge-pill', text: L('EF 守护中', 'EF Ready') };
-	}
 	if (!d.auto_tag_ef || d.nft_status === 'disabled' || d.nft_status === 'off' || d.nft_status === 'inactive') {
+		if (activeCnt > 0) {
+			return { cls: 'badge-pill is-ok mono tabular', text: L('对局中 · ' + activeCnt + ' 流', 'In Match · ' + activeCnt) };
+		}
 		return { cls: 'badge-pill', text: L('仅监测', 'Monitor Only') };
 	}
 	if (d.nft_status === 'unavailable' || d.nft_status === 'error' || d.nft_status === 'failed' || d.nft_status === 'no_nft' || d.nft_status === 'no_wan') {
 		return { cls: 'badge-pill is-warn', text: L('EF 不可用', 'EF N/A') };
 	}
+	var qc = normalizeQosConsumer(d.qos_consumer);
+	if (!qc.active) {
+		return { cls: 'badge-pill is-warn', text: L('仅打标 EF · 缺少 QoS 队列', 'Tagging EF · No QoS Shaper') };
+	}
+	if (activeCnt > 0) {
+		return { cls: 'badge-pill is-ok mono tabular', text: L('对局中 · ' + activeCnt + ' 流', 'In Match · ' + activeCnt) };
+	}
+	if (d.nft_status === 'active') {
+		return {
+			cls: 'badge-pill is-ok',
+			text: qc.kind === 'sqm_cake_diffserv'
+				? L('EF → Voice 守护中', 'EF → Voice Ready')
+				: L('EF → 1:11 守护中', 'EF → 1:11 Ready')
+		};
+	}
 	return { cls: 'badge-pill', text: L('待命中', 'Standby') };
+}
+
+function renderCardQosKvHtml(d) {
+	var qm = qosConsumerMeta(d.qos_consumer);
+	var rowStyle = 'display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px;line-height:1.35;min-width:0;';
+	var keyStyle = 'color:var(--ink-muted);flex-shrink:0;white-space:nowrap;';
+	var valCol = qm.active ? 'var(--ok)' : 'var(--warn)';
+	return '<div style="display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;">' +
+		'<div style="' + rowStyle + '">' +
+			'<span style="' + keyStyle + '">' + esc(L('QoS 消费端', 'QoS Consumer')) + '</span>' +
+			'<span style="color:' + valCol + ';font-weight:500;text-align:right;overflow-wrap:anywhere;min-width:0;">' + esc(qm.text) + '</span>' +
+		'</div>' +
+		'<div style="' + rowStyle + '">' +
+			'<span style="' + keyStyle + '">' + esc(L('实现方式', 'Mechanism')) + '</span>' +
+			'<span style="color:var(--ink-muted);text-align:right;overflow-wrap:anywhere;min-width:0;">' + esc(L('直连对局 UDP 精准标 EF (90s 自动过期) · 代理流量与大包更新不参与', 'Direct UDP match flows tagged EF (90s expiry) · Proxied & bulk updates excluded')) + '</span>' +
+		'</div>' +
+	'</div>';
 }
 
 function renderCardFlowsHtml(flows, ov) {
@@ -602,6 +686,7 @@ return baseclass.extend({
 				renderCardFlowsHtml(d.active_flows, ov) +
 				renderCardKpisHtml(d) +
 				renderCardRecentHtml(d) +
+				renderCardQosKvHtml(d) +
 			'</div>';
 	},
 
@@ -766,7 +851,7 @@ return baseclass.extend({
 						'<span class="badge-pill' + (st.cls ? (' ' + st.cls) : '') + '" id="zora-gb-head-status">' + esc(st.text) + '</span>' +
 						'<span class="badge-pill mono tabular' + (activeCnt > 0 ? ' is-ok' : '') + '" id="zora-gb-head-flows">' + esc(L(activeCnt + ' 条对局流', activeCnt + ' active')) + '</span>' +
 					'</div>' +
-					'<p class="zora-card-desc">' + esc(L('被动识别局域网游戏对局 UDP 流，单流精准加标 EF 直通 qosmate 1:11。', 'Detects LAN game match UDP flows and applies single-flow DSCP EF tagging into qosmate 1:11.')) + '</p>' +
+					'<p class="zora-card-desc">' + esc(L('通过 4 维实时 UDP 特征精准识别直连游戏对局五元组，写入 90 秒动态表打 DSCP EF (46) 标记；需配合下游 QoSmate 或 SQM CAKE (diffserv) 消费队列生效（非外网代理专线）。', 'Detects direct UDP game match 5-tuples via 4-dim behavioral fingerprints and tags DSCP EF (46) in a 90s dynamic nft set; requires a downstream QoSmate or SQM CAKE (diffserv) shaper to prioritize packets.')) + '</p>' +
 				'</div>' +
 				'<div class="zora-btn-row">' +
 					'<button type="button" class="btn-ghost is-sm" id="zora-gb-refresh">' + esc(L('刷新', 'Refresh')) + '</button>' +
@@ -792,8 +877,8 @@ return baseclass.extend({
 					'</div>' +
 					'<div class="switch-row">' +
 						'<div class="switch-info" style="min-width:0;flex:1;">' +
-							'<span class="switch-title">' + esc(L('精准单流 EF 加标（inet zora_game_boost → qosmate 1:11）', 'Single-Flow EF Tagging (inet zora_game_boost → qosmate 1:11)')) + '</span>' +
-							'<span class="switch-desc">' + esc(L('仅对命中的游戏对局五元组写入 DSCP EF，避免整机抢占队列', 'Tags only confirmed game tuples with DSCP EF without boosting bulk traffic')) + '</span>' +
+							'<span class="switch-title">' + esc(L('精准单流 EF 加标（DSCP EF 46 → QoSmate / SQM CAKE）', 'Single-Flow EF Tagging (DSCP EF 46 → QoSmate / SQM CAKE)')) + '</span>' +
+							'<span class="switch-desc">' + esc(L('仅将直连游戏对局五元组写入 inet zora_game_boost（90s 自动过期）标 DSCP EF，需下游 QoS 队列消费生效', 'Tags only confirmed direct game 5-tuples with DSCP EF (90s expiry) for downstream QoS prioritization')) + '</span>' +
 						'</div>' +
 						'<button type="button" class="zora-switch" id="zora-gb-autotag" role="switch" aria-checked="' + String(autoTagEf) + '"></button>' +
 					'</div>' +

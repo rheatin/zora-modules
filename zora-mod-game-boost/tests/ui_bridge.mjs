@@ -101,6 +101,11 @@ ctx.postMessage = function (msg) {
         auto_tag_ef: true,
         wan_iface: 'pppoe-wan',
         nft_status: 'active',
+        qos_consumer: {
+          kind: 'qosmate',
+          active: true,
+          detail: 'QoSmate (HFSC+CAKE · EF → 1:11)'
+        },
         ef_packets: 1240,
         ef_bytes: 186400,
         active_flows: [{
@@ -216,6 +221,12 @@ assert.equal(ui.payloadOf(envelope), direct);
 await ui.refresh();
 const state = ui.getState();
 assert.equal(state.live.wan_iface, 'pppoe-wan');
+assert.equal(state.live.qos_consumer.kind, 'qosmate');
+assert.equal(state.live.qos_consumer.active, true);
+assert.equal(byId('nft-pill').className, 'gb-pill is-ok');
+assert.match(byId('qos-pill').textContent, /QoSmate/);
+assert.equal(byId('qos-pill').className, 'gb-pill is-ok');
+assert.equal(byId('qos-mechanism').children.length, 2);
 assert.equal(state.live.active_flows.length, 1);
 assert.equal(state.live.active_flows[0].ef_tagged, true);
 assert.equal(state.config.resolved_wan_iface, 'pppoe-wan');

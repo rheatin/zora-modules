@@ -229,13 +229,36 @@
     box.hidden = false;
   }
 
+  function qosConsumerInfo(live) {
+    var raw = (live && live.qos_consumer && typeof live.qos_consumer === 'object') ? live.qos_consumer : {};
+    var kind = String(raw.kind || 'none').trim().toLowerCase() || 'none';
+    var active = raw.active === true;
+    var detail = String(raw.detail || '').trim() || 'No DSCP-aware QoS shaper detected';
+    var display = active
+      ? detail
+      : (kind === 'cake_besteffort'
+          ? 'CAKE besteffort (ignores DSCP EF) — tagging only, no queue priority'
+          : 'No QoSmate / SQM CAKE (diffserv) detected — tagging only, no queue priority');
+    return {
+      kind: kind,
+      active: active,
+      detail: detail,
+      display: display,
+      cls: active ? 'is-ok' : 'is-warn'
+    };
+  }
+
   function nftStatusInfo(live) {
     var raw = String((live && live.nft_status) || '').trim().toLowerCase();
-    if (raw === 'active' || raw === 'ok' || raw === 'enabled' || raw === 'applied' || raw === 'ready') {
-      return { text: 'EF Tagging Active', cls: 'is-ok' };
-    }
     if (raw === 'disabled' || raw === 'off' || raw === 'inactive' || raw === 'paused' || live.enabled === false || live.auto_tag_ef === false) {
       return { text: 'Disabled', cls: '' };
+    }
+    if (raw === 'active' || raw === 'ok' || raw === 'enabled' || raw === 'applied' || raw === 'ready') {
+      var hasQos = !!(live && live.qos_consumer && typeof live.qos_consumer === 'object');
+      if (hasQos && live.qos_consumer.active !== true) {
+        return { text: 'Tagging EF · No QoS Shaper', cls: 'is-warn' };
+      }
+      return { text: 'EF Tagging Active', cls: 'is-ok' };
     }
     return { text: raw ? ('Unavailable (' + raw + ')') : 'Unavailable', cls: 'is-warn' };
   }
@@ -246,10 +269,16 @@
     var lv = state.live || {};
     var cf = state.config || {};
     var info = nftStatusInfo(lv);
+    var qc = qosConsumerInfo(lv);
     var pill = byId('nft-pill');
     if (pill) {
       pill.className = 'gb-pill' + (info.cls ? (' ' + info.cls) : '');
       pill.textContent = info.text;
+    }
+    var qosPill = byId('qos-pill');
+    if (qosPill) {
+      qosPill.className = 'gb-pill ' + qc.cls;
+      qosPill.textContent = 'QoS: ' + qc.detail;
     }
 
     var cards = [
@@ -263,6 +292,19 @@
       c.appendChild(el('span', 'gb-kpi-label', cards[i].label));
       c.appendChild(el('strong', 'gb-kpi-val' + (cards[i].mono ? ' mono' : ''), cards[i].value));
       host.appendChild(c);
+    }
+
+    var mechBox = byId('qos-mechanism');
+    if (mechBox) {
+      clear(mechBox);
+      var row1 = el('div', 'gb-kv-row');
+      row1.appendChild(el('span', 'gb-kv-key', 'QoS Consumer'));
+      row1.appendChild(el('span', 'gb-kv-val ' + qc.cls, qc.display));
+      var row2 = el('div', 'gb-kv-row');
+      row2.appendChild(el('span', 'gb-kv-key', 'Mechanism'));
+      row2.appendChild(el('span', 'gb-kv-val is-muted', 'Direct UDP match flows tagged DSCP EF (90s expiry) · Proxied & bulk update traffic excluded'));
+      mechBox.appendChild(row1);
+      mechBox.appendChild(row2);
     }
   }
 

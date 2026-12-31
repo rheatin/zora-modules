@@ -11,6 +11,7 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde::{Deserialize, Serialize};
 use zora_module::ModuleError;
 
 pub const NFT_TABLE: &str = "zora_game_boost";
@@ -22,6 +23,108 @@ pub const FLOW_TIMEOUT_SECS: u64 = 90;
 pub const FLOW_REFRESH_MS: u64 = 30_000;
 pub const COUNTER_POLL_MS: u64 = 4_000;
 pub const COUNTER_RPC_MIN_MS: u64 = 1_000;
+pub const QOS_PROBE_MS: u64 = 30_000;
+
+/// Read-only downstream QoS consumer status probed from `tc qdisc` + `nft inet dscptag`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QosConsumerStatus {
+    pub kind: String,
+    pub active: bool,
+    pub detail: String,
+}
+
+impl QosConsumerStatus {
+    pub fn none() -> Self {
+        Self {
+            kind: "none".to_string(),
+            active: false,
+            detail: "No DSCP-aware QoS shaper detected".to_string(),
+        }
+    }
+}
+
+/// Classify downstream QoS consumer from `tc qdisc show dev <wan>` and optional
+/// `nft list table inet dscptag` outputs.
+pub fn classify_qos_consumer(
+    tc_qdisc_output: &str,
+    nft_dscptag_output: Option<&str>,
+) -> QosConsumerStatus {
+    let tc_lower = tc_qdisc_output.to_ascii_lowercase();
+    let has_dscptag = nft_dscptag_output
+        .map(|s| {
+            let lower = s.to_ascii_lowercase();
+            lower.contains("priomap") || lower.contains("dscptag")
+        })
+        .unwrap_or(false);
+
+    let has_hfsc = tc_lower.contains("hfsc");
+    let has_cake = tc_lower.contains("cake");
+    let has_fq_codel = tc_lower.contains("fq_codel");
+    let has_diffserv = tc_lower.contains("diffserv4")
+        || tc_lower.contains("diffserv3")
+        || tc_lower.contains("diffserv8");
+    let has_besteffort = tc_lower.contains("besteffort");
+
+    // QoSmate runs HFSC root + CAKE/fq_codel leaf qdiscs (whose CAKE leaves use
+    // `besteffort` because `table inet dscptag` maps DSCP -> HFSC classid first),
+    // so check QoSmate before standalone CAKE modes.
+    if has_dscptag && has_hfsc && (has_cake || has_fq_codel) {
+        QosConsumerStatus {
+            kind: "qosmate".to_string(),
+            active: true,
+            detail: "QoSmate (HFSC+CAKE · EF → 1:11)".to_string(),
+        }
+    } else if has_cake && has_diffserv {
+        QosConsumerStatus {
+            kind: "sqm_cake_diffserv".to_string(),
+            active: true,
+            detail: "SQM CAKE (diffserv · EF → Voice)".to_string(),
+        }
+    } else if has_cake && has_besteffort {
+        QosConsumerStatus {
+            kind: "cake_besteffort".to_string(),
+            active: false,
+            detail: "CAKE besteffort (ignores DSCP EF)".to_string(),
+        }
+    } else {
+        QosConsumerStatus::none()
+    }
+}
+
+/// Probe downstream QoS consumer in read-only mode (or from `<fixture_dir>` files).
+pub fn probe_qos_consumer(wan_iface: &str, fixture_dir: Option<&Path>) -> QosConsumerStatus {
+    if let Some(dir) = fixture_dir {
+        let tc_text = fs::read_to_string(dir.join("tc_qdisc.txt")).unwrap_or_default();
+        let nft_text = fs::read_to_string(dir.join("nft_dscptag.txt"))
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        return classify_qos_consumer(&tc_text, nft_text.as_deref());
+    }
+
+    let tc_text = match validate_wan_iface(wan_iface) {
+        Ok(valid_iface) => Command::new("tc")
+            .args(["qdisc", "show", "dev", &valid_iface])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+
+    let nft_text = Command::new("nft")
+        .args(["list", "table", "inet", "dscptag"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+
+    classify_qos_consumer(&tc_text, nft_text.as_deref())
+}
 
 /// Current nftables enforcement state reported by `status` / `live`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +332,9 @@ pub struct NftController {
     ef_packets: u64,
     ef_bytes: u64,
     last_counter_read_ms: Option<u64>,
+    qos_consumer: QosConsumerStatus,
+    last_qos_probe_ms: Option<u64>,
+    last_qos_probe_iface: Option<String>,
 }
 
 impl NftController {
@@ -246,6 +352,9 @@ impl NftController {
             ef_packets: 0,
             ef_bytes: 0,
             last_counter_read_ms: None,
+            qos_consumer: QosConsumerStatus::none(),
+            last_qos_probe_ms: None,
+            last_qos_probe_iface: None,
         }
     }
 
@@ -259,6 +368,31 @@ impl NftController {
 
     pub fn ef_bytes(&self) -> u64 {
         self.ef_bytes
+    }
+
+    pub fn qos_consumer(&self) -> &QosConsumerStatus {
+        &self.qos_consumer
+    }
+
+    /// Read-only probe of downstream QoS consumer (`tc qdisc` + `nft inet dscptag`),
+    /// cached per WAN interface for `min_interval_ms` (~30s) to avoid fork churn.
+    pub fn refresh_qos_consumer(
+        &mut self,
+        wan_iface: &str,
+        now_mono_ms: u64,
+        min_interval_ms: u64,
+    ) -> QosConsumerStatus {
+        if self.last_qos_probe_iface.as_deref() == Some(wan_iface) {
+            if let Some(last) = self.last_qos_probe_ms {
+                if now_mono_ms.saturating_sub(last) < min_interval_ms {
+                    return self.qos_consumer.clone();
+                }
+            }
+        }
+        self.last_qos_probe_ms = Some(now_mono_ms);
+        self.last_qos_probe_iface = Some(wan_iface.to_string());
+        self.qos_consumer = probe_qos_consumer(wan_iface, self.fixture_dir.as_deref());
+        self.qos_consumer.clone()
     }
 
     pub fn is_tagging_enabled(&self) -> bool {
@@ -503,5 +637,123 @@ table inet zora_game_boost {
 ";
         assert_eq!(parse_chain_counters(sample), Some((14820, 1842910)));
         assert_eq!(parse_chain_counters("table inet empty {}"), None);
+    }
+
+    #[test]
+    fn classifies_qosmate_hfsc_cake_with_dscptag() {
+        let tc = "\
+qdisc hfsc 1: root refcnt 2 default 13
+qdisc cake 8011: parent 1:12 bandwidth unlimited besteffort triple-isolate nat nowash
+qdisc fq_codel 10: parent 1:11 limit 10240p flows 1024 quantum 3000 target 4ms interval 100ms
+qdisc cake 8012: parent 1:13 bandwidth unlimited besteffort triple-isolate nat nowash
+";
+        let nft = "\
+table inet dscptag {
+\tmap priomap {
+\t\ttype dscp : classid
+\t\telements = { cs0 : 1:13, ef : 1:11 }
+\t}
+}
+";
+        let st = classify_qos_consumer(tc, Some(nft));
+        assert_eq!(st.kind, "qosmate");
+        assert!(st.active);
+        assert_eq!(st.detail, "QoSmate (HFSC+CAKE · EF → 1:11)");
+
+        // HFSC + fq_codel only + dscptag also qualifies as qosmate.
+        let tc_fq = "qdisc hfsc 1: root refcnt 2 default 13\nqdisc fq_codel 10: parent 1:11\n";
+        let st_fq = classify_qos_consumer(tc_fq, Some("table inet dscptag {}"));
+        assert_eq!(st_fq.kind, "qosmate");
+        assert!(st_fq.active);
+    }
+
+    #[test]
+    fn classifies_sqm_cake_diffserv_variants() {
+        for mode in ["diffserv3", "diffserv4", "diffserv8"] {
+            let tc = format!(
+                "qdisc cake 8001: root refcnt 2 bandwidth 50Mbit {mode} dual-srchost nat nowash\n"
+            );
+            let st = classify_qos_consumer(&tc, None);
+            assert_eq!(st.kind, "sqm_cake_diffserv", "mode={mode}");
+            assert!(st.active, "mode={mode}");
+            assert_eq!(st.detail, "SQM CAKE (diffserv · EF → Voice)");
+        }
+    }
+
+    #[test]
+    fn classifies_cake_besteffort_without_qosmate_as_inactive() {
+        let tc = "qdisc cake 8001: root refcnt 2 bandwidth 50Mbit besteffort triple-isolate nat\n";
+        let st = classify_qos_consumer(tc, None);
+        assert_eq!(st.kind, "cake_besteffort");
+        assert!(!st.active);
+        assert_eq!(st.detail, "CAKE besteffort (ignores DSCP EF)");
+    }
+
+    #[test]
+    fn classifies_none_when_no_dscp_aware_shaper() {
+        let st_empty = classify_qos_consumer("", None);
+        assert_eq!(st_empty.kind, "none");
+        assert!(!st_empty.active);
+        assert_eq!(st_empty.detail, "No DSCP-aware QoS shaper detected");
+
+        let st_plain = classify_qos_consumer("qdisc fq_codel 0: root refcnt 2\n", None);
+        assert_eq!(st_plain.kind, "none");
+        assert!(!st_plain.active);
+
+        // dscptag without HFSC root qdisc must not false-positive as qosmate.
+        let st_partial = classify_qos_consumer(
+            "qdisc fq_codel 0: root refcnt 2\n",
+            Some("table inet dscptag { map priomap {} }"),
+        );
+        assert_eq!(st_partial.kind, "none");
+        assert!(!st_partial.active);
+    }
+
+    #[test]
+    fn probes_fixture_dir_and_caches_for_30s() {
+        let dir = std::env::temp_dir().join(format!(
+            "zora-game-boost-qos-probe-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Missing fixture files -> none
+        let mut ctrl = NftController::new(Some(dir.clone()));
+        let q0 = ctrl.refresh_qos_consumer("pppoe-wan", 1_000, QOS_PROBE_MS);
+        assert_eq!(q0.kind, "none");
+        assert!(!q0.active);
+
+        // Write SQM CAKE fixture; within 30s cache window same iface returns cached `none`.
+        fs::write(
+            dir.join("tc_qdisc.txt"),
+            "qdisc cake 8001: root bandwidth 100Mbit diffserv4 nat\n",
+        )
+        .unwrap();
+        let q_cached = ctrl.refresh_qos_consumer("pppoe-wan", 15_000, QOS_PROBE_MS);
+        assert_eq!(q_cached.kind, "none");
+
+        // After 30s window elapses, re-probe picks up SQM CAKE diffserv4.
+        let q_fresh = ctrl.refresh_qos_consumer("pppoe-wan", 31_000, QOS_PROBE_MS);
+        assert_eq!(q_fresh.kind, "sqm_cake_diffserv");
+        assert!(q_fresh.active);
+
+        // Switching WAN interface bypasses cache immediately and picks up QoSmate fixture.
+        fs::write(
+            dir.join("tc_qdisc.txt"),
+            "qdisc hfsc 1: root default 13\nqdisc cake 8011: parent 1:12 besteffort\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("nft_dscptag.txt"),
+            "table inet dscptag { map priomap { elements = { ef : 1:11 } } }\n",
+        )
+        .unwrap();
+        let q_switched = ctrl.refresh_qos_consumer("eth0.2", 32_000, QOS_PROBE_MS);
+        assert_eq!(q_switched.kind, "qosmate");
+        assert!(q_switched.active);
+        assert_eq!(ctrl.qos_consumer().kind, "qosmate");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

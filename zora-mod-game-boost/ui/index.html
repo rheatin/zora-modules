@@ -11,7 +11,7 @@
     <header class="gb-header">
       <div class="gb-heading">
         <h1>Game Boost</h1>
-        <p class="gb-sub">Passive game match UDP detection &amp; single-flow EF DSCP tagging (inet zora_game_boost → qosmate 1:11)</p>
+        <p class="gb-sub">Detects direct UDP game match 5-tuples via 4-dim behavioral fingerprints and tags DSCP EF (46) in a 90s dynamic nft set; requires a downstream QoSmate or SQM CAKE (diffserv) shaper (not an external proxy tunnel).</p>
       </div>
       <div class="gb-actions">
         <span id="status" class="gb-status" role="status" aria-live="polite">Loading…</span>
@@ -25,8 +25,10 @@
       <div class="gb-section-head">
         <h2>Live Status</h2>
         <span id="nft-pill" class="gb-pill">—</span>
+        <span id="qos-pill" class="gb-pill">—</span>
       </div>
       <div id="live-summary" class="gb-grid"></div>
+      <div id="qos-mechanism" class="gb-card gb-qos-kv"></div>
     </section>
 
     <section id="flows-section" class="gb-section" aria-label="Active match flows">
@@ -64,7 +66,7 @@
         </label>
         <label class="gb-check-row">
           <input id="cfg-autotag" type="checkbox">
-          <span>Single-flow EF DSCP tagging (inet zora_game_boost → qosmate 1:11)</span>
+          <span>Single-flow EF DSCP tagging (DSCP EF 46 in inet zora_game_boost, 90s expiry → downstream QoSmate / SQM CAKE)</span>
         </label>
         <div class="gb-form-grid">
           <label class="gb-field">

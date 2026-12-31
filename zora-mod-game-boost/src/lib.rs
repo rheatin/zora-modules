@@ -36,7 +36,8 @@ use zora_module::{
 };
 
 use crate::nft::{
-    detect_wan_iface, validate_config_wan_iface, NftController, COUNTER_POLL_MS, COUNTER_RPC_MIN_MS,
+    detect_wan_iface, validate_config_wan_iface, NftController, QosConsumerStatus, COUNTER_POLL_MS,
+    COUNTER_RPC_MIN_MS, QOS_PROBE_MS,
 };
 use crate::radar::{
     parse_conntrack_udp, AppIdMatcher, GameSession, LearnedServer, RadarConfig, RadarEngine,
@@ -393,6 +394,7 @@ impl SharedState {
         nft_status: &str,
         ef_packets: u64,
         ef_bytes: u64,
+        qos_consumer: &QosConsumerStatus,
     ) -> Value {
         let active_flows = self.engine.active_flow_views(now_mono);
         let active_cnt = active_flows.len();
@@ -401,7 +403,40 @@ impl SharedState {
         let recent_top3 = self.engine.recent_sessions(3);
         let cfg = &self.config;
 
-        let status_pill = if active_cnt > 0 {
+        let status_pill = if !cfg.enabled {
+            json!({
+                "text": { "zh": "已停用", "en": "Paused" },
+                "tone": "muted",
+            })
+        } else if !cfg.auto_tag_ef {
+            if active_cnt > 0 {
+                json!({
+                    "text": {
+                        "zh": format!("对局中 · {active_cnt} 流"),
+                        "en": format!("In Match · {active_cnt}"),
+                    },
+                    "tone": "ok",
+                })
+            } else {
+                json!({
+                    "text": { "zh": "仅监测", "en": "Monitor Only" },
+                    "tone": "muted",
+                })
+            }
+        } else if nft_status == "unavailable" {
+            json!({
+                "text": { "zh": "EF 不可用", "en": "EF N/A" },
+                "tone": "warn",
+            })
+        } else if !qos_consumer.active {
+            json!({
+                "text": {
+                    "zh": "仅打标 EF · 缺少 QoS 队列",
+                    "en": "Tagging EF · No QoS Shaper",
+                },
+                "tone": "warn",
+            })
+        } else if active_cnt > 0 {
             json!({
                 "text": {
                     "zh": format!("对局中 · {active_cnt} 流"),
@@ -409,26 +444,18 @@ impl SharedState {
                 },
                 "tone": "ok",
             })
-        } else if !cfg.enabled {
-            json!({
-                "text": { "zh": "已停用", "en": "Paused" },
-                "tone": "muted",
-            })
-        } else if !cfg.auto_tag_ef {
-            json!({
-                "text": { "zh": "仅监测", "en": "Monitor Only" },
-                "tone": "muted",
-            })
         } else if nft_status == "active" {
-            json!({
-                "text": { "zh": "EF 守护中", "en": "EF Ready" },
-                "tone": "ok",
-            })
-        } else if nft_status == "unavailable" {
-            json!({
-                "text": { "zh": "EF 不可用", "en": "EF N/A" },
-                "tone": "warn",
-            })
+            if qos_consumer.kind == "sqm_cake_diffserv" {
+                json!({
+                    "text": { "zh": "EF → Voice 守护中", "en": "EF → Voice Ready" },
+                    "tone": "ok",
+                })
+            } else {
+                json!({
+                    "text": { "zh": "EF → 1:11 守护中", "en": "EF → 1:11 Ready" },
+                    "tone": "ok",
+                })
+            }
         } else {
             json!({
                 "text": { "zh": "待命中", "en": "Standby" },
@@ -562,6 +589,40 @@ impl SharedState {
             "items": recent_card_items,
         }));
 
+        let qos_value = if qos_consumer.active {
+            json!(qos_consumer.detail)
+        } else if qos_consumer.kind == "cake_besteffort" {
+            json!({
+                "zh": "CAKE besteffort（忽略 DSCP EF），仅打标不排队",
+                "en": "CAKE besteffort (ignores DSCP EF) — tagging only, no queue priority",
+            })
+        } else {
+            json!({
+                "zh": "未检测到 QoSmate / SQM CAKE (diffserv)，仅打标不排队",
+                "en": "No QoSmate / SQM CAKE (diffserv) detected — tagging only, no queue priority",
+            })
+        };
+        blocks.push(json!({
+            "type": "kv",
+            "rows": [
+                {
+                    "key": { "zh": "QoS 消费端", "en": "QoS Consumer" },
+                    "value": qos_value,
+                    "tone": if qos_consumer.active { "ok" } else { "warn" },
+                    "mono": false,
+                },
+                {
+                    "key": { "zh": "实现方式", "en": "Mechanism" },
+                    "value": {
+                        "zh": "直连对局 UDP 精准标 EF (90s 自动过期) · 代理流量与大包更新不参与",
+                        "en": "Direct UDP match flows tagged EF (90s expiry) · Proxied & bulk updates excluded",
+                    },
+                    "tone": "muted",
+                    "mono": false,
+                },
+            ],
+        }));
+
         let learned_items: Vec<Value> = learned
             .iter()
             .map(|it| {
@@ -664,8 +725,8 @@ impl SharedState {
             "title": { "zh": "游戏加速", "en": "Game Boost" },
             "badge": "L2 · Game Boost",
             "description": {
-                "zh": "手游直连对局自动识别、服务器学习与精准 EF 加标",
-                "en": "Auto-detect mobile game UDP match flows, server learning, and surgical EF tagging",
+                "zh": "通过 4 维实时 UDP 特征精准识别直连游戏对局五元组，写入 90 秒动态表打 DSCP EF (46) 标记；需配合下游 QoSmate 或 SQM CAKE (diffserv) 消费队列生效（非外网代理专线）。",
+                "en": "Detects direct UDP game match 5-tuples via 4-dim behavioral fingerprints and tags DSCP EF (46) in a 90s dynamic nft set; requires a downstream QoSmate or SQM CAKE (diffserv) shaper to prioritize packets.",
             },
             "poll_sec": 3,
             "card": {
@@ -691,8 +752,8 @@ impl SharedState {
                         "type": "bool",
                         "label": { "zh": "精准单流 EF 加标", "en": "Surgical EF DSCP Tagging" },
                         "help": {
-                            "zh": "仅将识别出的手游对局五元组写入 inet zora_game_boost，进入 qosmate 1:11 最高优队列",
-                            "en": "Writes detected game flows into inet zora_game_boost -> qosmate 1:11 queue",
+                            "zh": "仅将识别出的直连游戏对局五元组写入 inet zora_game_boost (90s 自动过期) 标 DSCP EF (46)，由下游 QoSmate (1:11) 或 SQM CAKE (diffserv) 优先调度",
+                            "en": "Tags only confirmed direct game 5-tuples with DSCP EF (46) in inet zora_game_boost (90s timeout) for downstream QoSmate (1:11) or SQM CAKE (diffserv)",
                         },
                         "value": cfg.auto_tag_ef,
                     },
@@ -942,9 +1003,11 @@ impl GameBoostModule {
         }
 
         let shared = Arc::new(Mutex::new(shared_inner));
+        let now_mono = self.now_mono_ms();
         {
             let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
             nft_guard.reconcile(enabled, auto_tag_ef, &resolved_wan_iface);
+            nft_guard.refresh_qos_consumer(&resolved_wan_iface, now_mono, QOS_PROBE_MS);
         }
         self.state = Some(Arc::clone(&shared));
         Ok(shared)
@@ -991,17 +1054,29 @@ impl GameBoostModule {
         self.epoch.elapsed().as_millis() as u64
     }
 
+    fn refresh_nft_and_qos(
+        &self,
+        wan_iface: &str,
+        now_mono: u64,
+    ) -> (&'static str, u64, u64, QosConsumerStatus) {
+        let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
+        let (pkts, bytes) = nft_guard.refresh_counters(now_mono, COUNTER_RPC_MIN_MS);
+        let qos = nft_guard.refresh_qos_consumer(wan_iface, now_mono, QOS_PROBE_MS);
+        (nft_guard.status().as_str(), pkts, bytes, qos)
+    }
+
     fn read_action(&mut self, action: &str, _params: &Value) -> Result<Value, ModuleError> {
         let state_arc = self.ensure_initialized()?;
         let now_mono = self.now_mono_ms();
 
         match action {
             "status" => {
-                let (nft_status, ef_packets, ef_bytes) = {
-                    let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
-                    let (pkts, bytes) = nft_guard.refresh_counters(now_mono, COUNTER_RPC_MIN_MS);
-                    (nft_guard.status().as_str(), pkts, bytes)
+                let wan_iface = {
+                    let guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.resolved_wan_iface.clone()
                 };
+                let (nft_status, ef_packets, ef_bytes, qos_consumer) =
+                    self.refresh_nft_and_qos(&wan_iface, now_mono);
                 let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.requests = guard.requests.saturating_add(1);
                 Ok(json!({
@@ -1012,6 +1087,7 @@ impl GameBoostModule {
                     "auto_tag_ef": guard.config.auto_tag_ef,
                     "wan_iface": guard.resolved_wan_iface,
                     "nft_status": nft_status,
+                    "qos_consumer": qos_consumer,
                     "active_count": guard.engine.active_count(),
                     "learned_count": guard.engine.learned().len(),
                     "session_count": guard.engine.sessions().len(),
@@ -1020,11 +1096,12 @@ impl GameBoostModule {
                 }))
             }
             "live" => {
-                let (nft_status, ef_packets, ef_bytes) = {
-                    let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
-                    let (pkts, bytes) = nft_guard.refresh_counters(now_mono, COUNTER_RPC_MIN_MS);
-                    (nft_guard.status().as_str(), pkts, bytes)
+                let wan_iface = {
+                    let guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.resolved_wan_iface.clone()
                 };
+                let (nft_status, ef_packets, ef_bytes, qos_consumer) =
+                    self.refresh_nft_and_qos(&wan_iface, now_mono);
                 let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.requests = guard.requests.saturating_add(1);
                 guard.engine.backfill_geo();
@@ -1038,6 +1115,7 @@ impl GameBoostModule {
                     "auto_tag_ef": guard.config.auto_tag_ef,
                     "wan_iface": guard.resolved_wan_iface,
                     "nft_status": nft_status,
+                    "qos_consumer": qos_consumer,
                     "ef_packets": ef_packets,
                     "ef_bytes": ef_bytes,
                     "active_flows": active_flows,
@@ -1073,16 +1151,23 @@ impl GameBoostModule {
                 }))
             }
             "ui_schema" => {
-                let (nft_status, ef_packets, ef_bytes) = {
-                    let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
-                    let (pkts, bytes) = nft_guard.refresh_counters(now_mono, COUNTER_RPC_MIN_MS);
-                    (nft_guard.status().as_str(), pkts, bytes)
+                let wan_iface = {
+                    let guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.resolved_wan_iface.clone()
                 };
+                let (nft_status, ef_packets, ef_bytes, qos_consumer) =
+                    self.refresh_nft_and_qos(&wan_iface, now_mono);
                 let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.requests = guard.requests.saturating_add(1);
                 guard.engine.backfill_geo();
                 guard.engine.backfill_appid();
-                Ok(guard.action_ui_schema(now_mono, nft_status, ef_packets, ef_bytes))
+                Ok(guard.action_ui_schema(
+                    now_mono,
+                    nft_status,
+                    ef_packets,
+                    ef_bytes,
+                    &qos_consumer,
+                ))
             }
             _ => Err(ModuleError::eacces(format!(
                 "unsupported read action '{action}'"
@@ -1187,7 +1272,7 @@ impl GameBoostModule {
         };
 
         let now_mono = self.now_mono_ms();
-        let (nft_status, tagged) = {
+        let (nft_status, tagged, qos_consumer) = {
             let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
             let st = nft_guard.reconcile(enabled, auto_tag_ef, &resolved_wan);
             let tagged = if enabled && auto_tag_ef && !active_tuples.is_empty() {
@@ -1195,7 +1280,8 @@ impl GameBoostModule {
             } else {
                 false
             };
-            (st.as_str(), tagged)
+            let qos = nft_guard.refresh_qos_consumer(&resolved_wan, now_mono, QOS_PROBE_MS);
+            (st.as_str(), tagged, qos)
         };
 
         if tagged && !active_tuples.is_empty() {
@@ -1207,6 +1293,7 @@ impl GameBoostModule {
             "ok": true,
             "config": cfg_json,
             "nft_status": nft_status,
+            "qos_consumer": qos_consumer,
         }))
     }
 
@@ -1334,10 +1421,22 @@ impl GameBoostModule {
     fn wire_status_details(&mut self) -> Value {
         let init_err = self.ensure_initialized().err().map(|e| e.to_string());
         let now_mono = self.now_mono_ms();
-        let (nft_status, ef_packets, ef_bytes) = {
-            let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
-            let (pkts, bytes) = nft_guard.refresh_counters(now_mono, COUNTER_RPC_MIN_MS);
-            (nft_guard.status().as_str(), pkts, bytes)
+        let wan_iface = self.state.as_ref().map(|s| {
+            let guard = s.lock().unwrap_or_else(|e| e.into_inner());
+            guard.resolved_wan_iface.clone()
+        });
+        let (nft_status, ef_packets, ef_bytes, qos_consumer) = match wan_iface.as_deref() {
+            Some(wan) => self.refresh_nft_and_qos(wan, now_mono),
+            None => {
+                let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
+                let (pkts, bytes) = nft_guard.refresh_counters(now_mono, COUNTER_RPC_MIN_MS);
+                (
+                    nft_guard.status().as_str(),
+                    pkts,
+                    bytes,
+                    nft_guard.qos_consumer().clone(),
+                )
+            }
         };
         if let Some(state_arc) = &self.state {
             let guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -1350,6 +1449,7 @@ impl GameBoostModule {
                 "auto_tag_ef": guard.config.auto_tag_ef,
                 "wan_iface": guard.resolved_wan_iface,
                 "nft_status": nft_status,
+                "qos_consumer": qos_consumer,
                 "active_count": guard.engine.active_count(),
                 "learned_count": guard.engine.learned().len(),
                 "session_count": guard.engine.sessions().len(),
@@ -1370,6 +1470,7 @@ impl GameBoostModule {
                 "module_id": MODULE_ID,
                 "version": MODULE_VERSION,
                 "nft_status": nft_status,
+                "qos_consumer": qos_consumer,
                 "error": init_err,
             })
         }
@@ -1886,7 +1987,7 @@ mod tests {
         assert_eq!(card["def_w"], json!(4));
         assert_eq!(card["def_h"], json!(2));
         let blocks = card["blocks"].as_array().expect("card.blocks array");
-        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks.len(), 3);
         assert_eq!(blocks[0]["type"], json!("kpi"));
         let kpis = blocks[0]["items"].as_array().expect("kpi items");
         assert_eq!(kpis.len(), 3);
@@ -1908,6 +2009,17 @@ mod tests {
         assert_eq!(blocks[1]["items"].as_array().unwrap().len(), 1);
         assert_eq!(blocks[1]["items"][0]["title"], json!("Honor of Kings"));
         assert_eq!(blocks[1]["items"][0]["inspect_ip"], json!("192.168.1.105"));
+
+        assert_eq!(blocks[2]["type"], json!("kv"));
+        assert_eq!(blocks[2]["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            blocks[2]["rows"][0]["key"],
+            json!({ "zh": "QoS 消费端", "en": "QoS Consumer" })
+        );
+        assert_eq!(
+            blocks[2]["rows"][1]["key"],
+            json!({ "zh": "实现方式", "en": "Mechanism" })
+        );
 
         // Config fields & sections
         let config = &data["config"];
@@ -1950,23 +2062,43 @@ mod tests {
         assert_eq!(sections[1]["header_action"]["confirm"], json!(true));
         assert_eq!(sections[1]["items"].as_array().unwrap().len(), 1);
 
-        // 2. Status pill transitions: monitor-only, disabled, active nft, and active flow
+        // 2. Status pill transitions: monitor-only, disabled, active nft, missing QoS, and active flow
         {
             let state_arc = module.ensure_initialized().unwrap();
             let mut guard = state_arc.lock().unwrap();
-            // Active nft_status when idle & enabled & auto_tag_ef
-            let active_nft_ui = guard.action_ui_schema(0, "active", 0, 0);
+            let qos_ok = QosConsumerStatus {
+                kind: "qosmate".into(),
+                active: true,
+                detail: "QoSmate (HFSC+CAKE · EF → 1:11)".into(),
+            };
+            let qos_none = QosConsumerStatus::none();
+
+            // Active nft_status when idle & enabled & auto_tag_ef & active QoS consumer
+            let active_nft_ui = guard.action_ui_schema(0, "active", 0, 0, &qos_ok);
             assert_eq!(
                 active_nft_ui["card"]["status_pill"],
                 json!({
-                    "text": { "zh": "EF 守护中", "en": "EF Ready" },
+                    "text": { "zh": "EF → 1:11 守护中", "en": "EF → 1:11 Ready" },
                     "tone": "ok",
+                })
+            );
+
+            // Active nft_status without downstream QoS shaper -> amber warning pill
+            let no_qos_ui = guard.action_ui_schema(0, "active", 0, 0, &qos_none);
+            assert_eq!(
+                no_qos_ui["card"]["status_pill"],
+                json!({
+                    "text": {
+                        "zh": "仅打标 EF · 缺少 QoS 队列",
+                        "en": "Tagging EF · No QoS Shaper",
+                    },
+                    "tone": "warn",
                 })
             );
 
             // Monitor-only (!auto_tag_ef)
             guard.config.auto_tag_ef = false;
-            let mon_ui = guard.action_ui_schema(0, "disabled", 0, 0);
+            let mon_ui = guard.action_ui_schema(0, "disabled", 0, 0, &qos_none);
             assert_eq!(
                 mon_ui["card"]["status_pill"],
                 json!({
@@ -1977,7 +2109,7 @@ mod tests {
 
             // Disabled (!enabled)
             guard.config.enabled = false;
-            let off_ui = guard.action_ui_schema(0, "disabled", 0, 0);
+            let off_ui = guard.action_ui_schema(0, "disabled", 0, 0, &qos_none);
             assert_eq!(
                 off_ui["card"]["status_pill"],
                 json!({
@@ -2004,7 +2136,7 @@ mod tests {
             let out = guard.engine.process_snapshot(&flow1, &cfg_clone, 3000, 1700001002);
             guard.engine.mark_flows_tagged(&out.flows_to_tag, 3000);
 
-            let live_ui = guard.action_ui_schema(3000, "active", 200, 24000);
+            let live_ui = guard.action_ui_schema(3000, "active", 200, 24000, &qos_ok);
             assert_eq!(
                 live_ui["card"]["status_pill"],
                 json!({
@@ -2013,11 +2145,12 @@ mod tests {
                 })
             );
             let live_blocks = live_ui["card"]["blocks"].as_array().unwrap();
-            assert_eq!(live_blocks.len(), 3);
+            assert_eq!(live_blocks.len(), 4);
             assert_eq!(
                 live_blocks[1]["title"],
                 json!({ "zh": "活跃对局流", "en": "Active Match Flows" })
             );
+            assert_eq!(live_blocks[3]["type"], json!("kv"));
             let f0 = &live_blocks[1]["items"][0];
             assert_eq!(f0["title"], json!("192.168.1.105 → 60.29.247.15:50508"));
             assert_eq!(f0["meta"], json!("22.0/26.0 pps · 88/180 B"));
@@ -2202,7 +2335,7 @@ mod tests {
             );
             guard.engine.process_snapshot(&f0, &cfg_clone, 1000, 1700001000);
             guard.engine.process_snapshot(&f1, &cfg_clone, 3000, 1700001002);
-            let live_ui = guard.action_ui_schema(3000, "active", 0, 0);
+            let live_ui = guard.action_ui_schema(3000, "active", 0, 0, &QosConsumerStatus::none());
             let af = &live_ui["card"]["blocks"][1]["items"][0];
             assert_eq!(af["geo_cc"], json!(""));
             assert_eq!(af["geo"], json!(""));
@@ -2431,7 +2564,7 @@ mod tests {
             assert_eq!(hok_v.label, "王者五排");
             assert_eq!(hok_v.app_name, "王者荣耀");
 
-            let ui = guard.action_ui_schema(3000, "active", 100, 10000);
+            let ui = guard.action_ui_schema(3000, "active", 100, 10000, &QosConsumerStatus::none());
 
             // 1. card.blocks[1] = Active Match Flows
             let active_items = ui["card"]["blocks"][1]["items"].as_array().unwrap();
@@ -2507,5 +2640,169 @@ mod tests {
         );
 
         module.stop(&ctx).expect("stop");
+    }
+
+    #[test]
+    fn qos_consumer_detection_all_modes_and_honest_ui_schema() {
+        let cases = [
+            (
+                "qosmate",
+                Some("qdisc hfsc 1: root default 13\nqdisc cake 8011: parent 1:12 besteffort\nqdisc fq_codel 10: parent 1:11\n"),
+                Some("table inet dscptag {\n\tmap priomap {\n\t\telements = { ef : 1:11 }\n\t}\n}\n"),
+                "qosmate",
+                true,
+                "QoSmate (HFSC+CAKE · EF → 1:11)",
+            ),
+            (
+                "sqm_cake_diffserv",
+                Some("qdisc cake 8001: root bandwidth 100Mbit diffserv4 dual-srchost nat\n"),
+                None,
+                "sqm_cake_diffserv",
+                true,
+                "SQM CAKE (diffserv · EF → Voice)",
+            ),
+            (
+                "cake_besteffort",
+                Some("qdisc cake 8001: root bandwidth 100Mbit besteffort nat\n"),
+                None,
+                "cake_besteffort",
+                false,
+                "CAKE besteffort (ignores DSCP EF)",
+            ),
+            (
+                "none",
+                None,
+                None,
+                "none",
+                false,
+                "No DSCP-aware QoS shaper detected",
+            ),
+        ];
+
+        for (tag, tc_fixture, nft_fixture, expected_kind, expected_active, expected_detail) in cases
+        {
+            let td = TempRoot::new(&format!("qos_{tag}"));
+            let fixture_dir = td.0.join("fixtures");
+            fs::create_dir_all(&fixture_dir).unwrap();
+            fs::write(fixture_dir.join("nf_conntrack"), "").unwrap();
+            fs::write(
+                fixture_dir.join("route"),
+                "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+                 pppoe-wan\t00000000\t00000000\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
+            )
+            .unwrap();
+            if let Some(tc) = tc_fixture {
+                fs::write(fixture_dir.join("tc_qdisc.txt"), tc).unwrap();
+            }
+            if let Some(nft) = nft_fixture {
+                fs::write(fixture_dir.join("nft_dscptag.txt"), nft).unwrap();
+            }
+
+            let data_dir = td.0.join("zora.game.boost/data");
+            let cfg = GameBoostConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
+            let mut module = GameBoostModule::new(cfg);
+            let ctx = ModuleContext::new(&data_dir, MODULE_ID);
+            module.start(&ctx).expect("start");
+
+            // Verify `status` and `live` both surface qos_consumer accurately.
+            for action in ["status", "live"] {
+                let data = match handle_request(
+                    &mut module,
+                    &WireRequest::Read {
+                        action: action.into(),
+                        params: json!({}),
+                    },
+                ) {
+                    WireResponse::Read { data } => data,
+                    other => panic!("unexpected {action} for {tag}: {other:?}"),
+                };
+                assert_eq!(data["qos_consumer"]["kind"], json!(expected_kind), "{tag}/{action}");
+                assert_eq!(data["qos_consumer"]["active"], json!(expected_active), "{tag}/{action}");
+                assert_eq!(data["qos_consumer"]["detail"], json!(expected_detail), "{tag}/{action}");
+            }
+
+            // Verify `ui_schema` description, status_pill, and kv block reflect qos_consumer honestly.
+            let ui = match handle_request(
+                &mut module,
+                &WireRequest::Read {
+                    action: "ui_schema".into(),
+                    params: json!({}),
+                },
+            ) {
+                WireResponse::Read { data } => data,
+                other => panic!("unexpected ui_schema for {tag}: {other:?}"),
+            };
+            assert!(ui["description"]["zh"]
+                .as_str()
+                .unwrap()
+                .contains("DSCP EF (46)"));
+            assert!(ui["description"]["en"]
+                .as_str()
+                .unwrap()
+                .contains("QoSmate or SQM CAKE (diffserv)"));
+
+            let kv_block = ui["card"]["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["type"] == json!("kv"))
+                .expect("kv block present");
+            let rows = kv_block["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(
+                rows[0]["key"],
+                json!({ "zh": "QoS 消费端", "en": "QoS Consumer" })
+            );
+            assert_eq!(
+                rows[0]["tone"],
+                json!(if expected_active { "ok" } else { "warn" }),
+                "{tag}"
+            );
+            if expected_active {
+                assert_eq!(rows[0]["value"], json!(expected_detail));
+            }
+            assert_eq!(
+                rows[1]["key"],
+                json!({ "zh": "实现方式", "en": "Mechanism" })
+            );
+
+            if !expected_active {
+                assert_eq!(
+                    ui["card"]["status_pill"],
+                    json!({
+                        "text": {
+                            "zh": "仅打标 EF · 缺少 QoS 队列",
+                            "en": "Tagging EF · No QoS Shaper",
+                        },
+                        "tone": "warn",
+                    }),
+                    "inactive QoS must surface warn pill for {tag}"
+                );
+            } else {
+                // With real active nft status, verify exact ok pill for qosmate vs sqm_cake_diffserv.
+                let state_arc = module.ensure_initialized().unwrap();
+                let guard = state_arc.lock().unwrap();
+                let qos_st = QosConsumerStatus {
+                    kind: expected_kind.to_string(),
+                    active: true,
+                    detail: expected_detail.to_string(),
+                };
+                let active_ui = guard.action_ui_schema(0, "active", 10, 1200, &qos_st);
+                assert_eq!(active_ui["card"]["status_pill"]["tone"], json!("ok"));
+                if expected_kind == "qosmate" {
+                    assert_eq!(
+                        active_ui["card"]["status_pill"]["text"]["zh"],
+                        json!("EF → 1:11 守护中")
+                    );
+                } else {
+                    assert_eq!(
+                        active_ui["card"]["status_pill"]["text"]["zh"],
+                        json!("EF → Voice 守护中")
+                    );
+                }
+            }
+
+            module.stop(&ctx).expect("stop");
+        }
     }
 }

@@ -162,6 +162,8 @@ fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
             assert_eq!(data["module_id"], json!("zora.game.boost"));
             assert_eq!(data["wan_iface"], json!("pppoe-wan"));
             assert_eq!(data["nft_status"], json!("dry_run"));
+            assert_eq!(data["qos_consumer"]["kind"], json!("none"));
+            assert_eq!(data["qos_consumer"]["active"], json!(false));
         }
         other => panic!("unexpected read status: {other:?}"),
     }
@@ -179,6 +181,8 @@ fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
             assert_eq!(data["ok"], json!(true));
             assert!(data["active_flows"].is_array());
             assert!(data["recent_sessions"].is_array());
+            assert!(data["qos_consumer"]["kind"].is_string());
+            assert!(data["qos_consumer"]["active"].is_boolean());
         }
         other => panic!("unexpected read live: {other:?}"),
     }

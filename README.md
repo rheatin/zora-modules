@@ -9,6 +9,18 @@ This repository is physically decoupled from the Zora host core (`rheatin/Zora`)
 | ID | Package | Latest | Description |
 |---|---|---|---|
 | `zora.ap.ssh` | [`zora-mod-ap-ssh`](./zora-mod-ap-ssh) | `0.1.2` | Read-only-by-default AP SSH telemetry (`qca_wlanconfig` RD08 + `iw nl80211`), UniFi-style `APs` Bento card (health KPIs, radio load bars, collapsed station list, `List \| Flow` topology), and wireless link badges (`6G/5G/2.4G` / `LAN`) published to Zora's `Clients` card |
+| `zora.game.boost` | [`zora-mod-game-boost`](./zora-mod-game-boost) | `0.1.0` | Passive 4-dim UDP game match detection on conntrack, server subnet learning, offline GeoIP + read-only AppID badges, surgical 90s `DSCP EF (46)` nftables tagging (`inet zora_game_boost`), and live downstream QoS consumer detection (`QoSmate` / `SQM CAKE diffserv`) |
+
+## Game Boost: DSCP Mechanism & Downstream QoS Requirement
+
+`zora.game.boost` is a **local router-side DSCP tagger**, not an external VPN/proxy game accelerator tunnel:
+
+1. **Detection**: Every 2 seconds, it reads `/proc/net/nf_conntrack` in pure Rust (zero subprocess fork) and identifies direct UDP game match 5-tuples `(src_ip, dst_ip, udp dport)` using 4-dimensional behavioral fingerprints (packet rate, small-packet TX/RX size profile, RX/TX symmetry, and sustained duration) plus learned server fast-path.
+2. **Surgical Tagging**: Confirmed match tuples are inserted into a standalone `table inet zora_game_boost` set (`@active_flows`, `postrouting priority mangle - 5`) with a **90-second automatic kernel timeout** and tagged `ip dscp set ef` (DSCP 46). Proxied flows and bulk download/update traffic are not tagged.
+3. **Downstream QoS Consumer (Required for Queue Prioritization)**: DSCP `EF` marks only reduce bufferbloat/jitter when a downstream DSCP-aware shaper on the WAN egress interface consumes them:
+   - **QoSmate (`HFSC + CAKE/fq_codel` + `table inet dscptag`)** — maps `ef → 1:11` highest-priority class.
+   - **SQM CAKE (`diffserv3` / `diffserv4` / `diffserv8`)** — maps `ef → Voice` highest-priority tin.
+   - **No DSCP shaper or `CAKE besteffort`** — packets are still marked `EF`, but no local queue prioritizes them; `zora.game.boost` probes `tc qdisc show dev <wan>` and `nft list table inet dscptag` (cached 30s) and honestly surfaces `qos_consumer` plus an amber `Tagging EF · No QoS Shaper` warning pill in `ui_schema` v1, LuCI, and the sandboxed UI.
 
 ## Install from Zora UI (Recommended)
 
