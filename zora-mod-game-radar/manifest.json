@@ -10,7 +10,7 @@
   "write_actions": ["config_set", "learned_label", "learned_exclude", "learned_delete", "sessions_clear"],
   "allowed_paths": ["data"],
   "ui_entry": "ui/index.html",
-  "sha256": "d9358ce2257183b7ac66e0043f9dae93cdd34f72557dbcff3c3811fff2dc85bb",
+  "sha256": "7ff28a1eeb20e7c78f9b97fe1df39a695f03a21d79fa26ccc8bedbf9d78d6ec1",
   "signature": null,
   "limits": {
     "mem_mb": 32,
