@@ -739,20 +739,20 @@ function cmdSelftest() {
     };
 
     const apFix = mkModuleFixture('zora.ap.ssh', 'zora-mod-ap-ssh', '0.1.3', 'remote', 'AP SSH');
-    const grFix = mkModuleFixture('zora.game.radar', 'zora-mod-game-radar', '0.1.0', 'local', 'Game Radar');
+    const gbFix = mkModuleFixture('zora.game.boost', 'zora-mod-game-boost', '0.1.0', 'local', 'Game Boost');
 
-    // Pass reverse order (game.radar before ap.ssh) to verify ID sorting before signing.
+    // Pass reverse order (game.boost before ap.ssh) to verify ID sorting before signing.
     const multiOut = path.join(tmpDir, 'multi-index.json');
     cmdBuildIndex({
       out: multiOut,
-      manifest: [grFix.baseManifestPath, apFix.baseManifestPath],
+      manifest: [gbFix.baseManifestPath, apFix.baseManifestPath],
       'base-url': 'https://github.com/rheatin/zora-modules/releases/download/v0.2.0',
       homepage: 'https://github.com/rheatin/zora-modules',
       'generated-at': '1798625000',
       'key-hex': seedHex,
       artifact: [
-        `x86_64=${grFix.arches.x86_64.tarPath}:${grFix.arches.x86_64.manifestPath}`,
-        `aarch64=${grFix.arches.aarch64.tarPath}:${grFix.arches.aarch64.manifestPath}`,
+        `x86_64=${gbFix.arches.x86_64.tarPath}:${gbFix.arches.x86_64.manifestPath}`,
+        `aarch64=${gbFix.arches.aarch64.tarPath}:${gbFix.arches.aarch64.manifestPath}`,
         `x86_64=${apFix.arches.x86_64.tarPath}:${apFix.arches.x86_64.manifestPath}`,
         `aarch64=${apFix.arches.aarch64.tarPath}:${apFix.arches.aarch64.manifestPath}`,
       ],
@@ -760,7 +760,7 @@ function cmdSelftest() {
     const multiParsed = JSON.parse(fs.readFileSync(multiOut, 'utf8'));
     assert(multiParsed.modules.length === 2, 'multi-module index has 2 modules');
     assert(multiParsed.modules[0].id === 'zora.ap.ssh', 'modules sorted by id [0]');
-    assert(multiParsed.modules[1].id === 'zora.game.radar', 'modules sorted by id [1]');
+    assert(multiParsed.modules[1].id === 'zora.game.boost', 'modules sorted by id [1]');
     assert(Object.keys(multiParsed.modules[0].artifacts).join(',') === 'aarch64,x86_64', 'artifacts sorted by arch');
     assert(verifyEd25519(catalogSigningBytes(multiParsed), multiParsed.signature, pubKey), 'multi-module index verifies');
     const reordered = { ...multiParsed, modules: [multiParsed.modules[1], multiParsed.modules[0]] };
@@ -772,13 +772,13 @@ function cmdSelftest() {
     assert(!verifyEd25519(catalogSigningBytes(tamperedMulti), multiParsed.signature, pubKey), 'tampering second module invalidates signature');
 
     // Repeatable --module-entry descriptor round-trip must produce byte-identical signing bytes.
-    const entryGrPath = path.join(tmpDir, 'entry-gr.json');
+    const entryGbPath = path.join(tmpDir, 'entry-gb.json');
     const entryApPath = path.join(tmpDir, 'entry-ap.json');
-    fs.writeFileSync(entryGrPath, JSON.stringify({
-      manifest: grFix.baseManifestPath,
+    fs.writeFileSync(entryGbPath, JSON.stringify({
+      manifest: gbFix.baseManifestPath,
       artifacts: {
-        x86_64: { tarball: grFix.arches.x86_64.tarPath, manifest: grFix.arches.x86_64.manifestPath },
-        aarch64: { tarball: grFix.arches.aarch64.tarPath, manifest: grFix.arches.aarch64.manifestPath },
+        x86_64: { tarball: gbFix.arches.x86_64.tarPath, manifest: gbFix.arches.x86_64.manifestPath },
+        aarch64: { tarball: gbFix.arches.aarch64.tarPath, manifest: gbFix.arches.aarch64.manifestPath },
       },
     }), 'utf8');
     fs.writeFileSync(entryApPath, JSON.stringify({
@@ -791,7 +791,7 @@ function cmdSelftest() {
     const entryOut = path.join(tmpDir, 'entry-index.json');
     cmdBuildIndex({
       out: entryOut,
-      'module-entry': [entryGrPath, entryApPath],
+      'module-entry': [entryGbPath, entryApPath],
       'base-url': 'https://github.com/rheatin/zora-modules/releases/download/v0.2.0',
       homepage: 'https://github.com/rheatin/zora-modules',
       'generated-at': '1798625000',

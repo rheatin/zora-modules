@@ -18,7 +18,7 @@ impl TempRoot {
     fn new(tag: &str) -> Self {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "zora-game-radar-cli-{}-{tag}-{n}",
+            "zora-game-boost-cli-{}-{tag}-{n}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&path);
@@ -62,7 +62,7 @@ fn wait_for_exit(child: &mut std::process::Child, limit: Duration) -> std::proce
 
 #[test]
 fn binary_manifest_flag_prints_valid_manifest() {
-    let bin = env!("CARGO_BIN_EXE_zora-mod-game-radar");
+    let bin = env!("CARGO_BIN_EXE_zora-mod-game-boost");
     let out = Command::new(bin)
         .arg("--manifest")
         .output()
@@ -70,7 +70,7 @@ fn binary_manifest_flag_prints_valid_manifest() {
     assert!(out.status.success());
     let val: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("parse --manifest JSON");
-    assert_eq!(val["id"], json!("zora.game.radar"));
+    assert_eq!(val["id"], json!("zora.game.boost"));
     assert_eq!(val["version"], json!("0.1.0"));
     assert_eq!(val["kind"], json!("l2"));
     assert_eq!(val["scope"], json!("local"));
@@ -79,11 +79,11 @@ fn binary_manifest_flag_prints_valid_manifest() {
 #[test]
 fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
     let td = TempRoot::new("uds");
-    let socket = td.0.join("run/zora.game.radar.sock");
+    let socket = td.0.join("run/zora.game.boost.sock");
     // Pass .../data just like procd does, verifying no nested data/data/ is created.
-    let data_dir = td.0.join("zora.game.radar/data");
+    let data_dir = td.0.join("zora.game.boost/data");
     let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let bin = env!("CARGO_BIN_EXE_zora-mod-game-radar");
+    let bin = env!("CARGO_BIN_EXE_zora-mod-game-boost");
 
     let mut child = Command::new(bin)
         .arg("--socket")
@@ -124,7 +124,7 @@ fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
             write_actions,
             ..
         } => {
-            assert_eq!(id, "zora.game.radar");
+            assert_eq!(id, "zora.game.boost");
             assert_eq!(version, "0.1.0");
             assert_eq!(kind.as_str(), "l2");
             assert!(read_actions.contains(&"live".to_string()));
@@ -139,7 +139,7 @@ fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
     match wire_status {
         WireResponse::Status { status, details } => {
             assert_eq!(status, "running");
-            assert_eq!(details["module_id"], json!("zora.game.radar"));
+            assert_eq!(details["module_id"], json!("zora.game.boost"));
             assert_eq!(details["nft_status"], json!("dry_run"));
             assert_eq!(details["ef_packets"], json!(1420));
             assert_eq!(details["ef_bytes"], json!(184600));
@@ -159,7 +159,7 @@ fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
     match read_status {
         WireResponse::Read { data } => {
             assert_eq!(data["ok"], json!(true));
-            assert_eq!(data["module_id"], json!("zora.game.radar"));
+            assert_eq!(data["module_id"], json!("zora.game.boost"));
             assert_eq!(data["wan_iface"], json!("pppoe-wan"));
             assert_eq!(data["nft_status"], json!("dry_run"));
         }
@@ -243,9 +243,9 @@ fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
         WireResponse::Read { data } => {
             assert_eq!(data["ok"], json!(true));
             assert_eq!(data["schema_version"], json!(1));
-            assert_eq!(data["module_id"], json!("zora.game.radar"));
+            assert_eq!(data["module_id"], json!("zora.game.boost"));
             assert_eq!(data["poll_sec"], json!(3));
-            assert_eq!(data["card"]["widget_id"], json!("game_radar"));
+            assert_eq!(data["card"]["widget_id"], json!("game_boost"));
             assert_eq!(data["card"]["def_w"], json!(4));
             assert_eq!(data["card"]["def_h"], json!(2));
             let blocks = data["card"]["blocks"].as_array().expect("card.blocks");
@@ -337,10 +337,10 @@ fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
 #[test]
 fn binary_handles_sigterm_cleanly_within_200ms() {
     let td = TempRoot::new("sigterm");
-    let socket = td.0.join("run/zora.game.radar.sock");
-    let data_dir = td.0.join("zora.game.radar");
+    let socket = td.0.join("run/zora.game.boost.sock");
+    let data_dir = td.0.join("zora.game.boost");
     let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let bin = env!("CARGO_BIN_EXE_zora-mod-game-radar");
+    let bin = env!("CARGO_BIN_EXE_zora-mod-game-boost");
 
     let mut child = Command::new(bin)
         .arg("--socket")

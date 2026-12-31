@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zora Game Boost</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main class="gb-shell" data-zora-module="zora.game.boost">
+    <header class="gb-header">
+      <div class="gb-heading">
+        <h1>Game Boost</h1>
+        <p class="gb-sub">Passive game match UDP detection &amp; single-flow EF DSCP tagging (inet zora_game_boost → qosmate 1:11)</p>
+      </div>
+      <div class="gb-actions">
+        <span id="status" class="gb-status" role="status" aria-live="polite">Loading…</span>
+        <button id="refresh" class="gb-btn" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <section id="error" class="gb-error" role="alert" hidden></section>
+
+    <section id="live-section" class="gb-section" aria-label="Live boost status">
+      <div class="gb-section-head">
+        <h2>Live Status</h2>
+        <span id="nft-pill" class="gb-pill">—</span>
+      </div>
+      <div id="live-summary" class="gb-grid"></div>
+    </section>
+
+    <section id="flows-section" class="gb-section" aria-label="Active match flows">
+      <div class="gb-section-head">
+        <h2>Active Match Flows</h2>
+        <span id="flows-count" class="gb-count">0</span>
+      </div>
+      <div id="flows-empty" class="gb-empty" hidden>Waiting for game match flows…</div>
+      <div id="flows-wrap" class="gb-table-wrap" hidden>
+        <table class="gb-table">
+          <thead>
+            <tr>
+              <th scope="col">Flow</th>
+              <th scope="col">Label / Subnet</th>
+              <th scope="col">TX / RX PPS</th>
+              <th scope="col">Avg Bytes</th>
+              <th scope="col">RX/TX</th>
+              <th scope="col">Duration</th>
+              <th scope="col">Flags</th>
+            </tr>
+          </thead>
+          <tbody id="flows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="config-section" class="gb-section" aria-label="Game Boost configuration">
+      <div class="gb-section-head">
+        <h2>Configuration</h2>
+      </div>
+      <div class="gb-card gb-config-card">
+        <label class="gb-check-row">
+          <input id="cfg-enabled" type="checkbox">
+          <span>Enable game match detection</span>
+        </label>
+        <label class="gb-check-row">
+          <input id="cfg-autotag" type="checkbox">
+          <span>Single-flow EF DSCP tagging (inet zora_game_boost → qosmate 1:11)</span>
+        </label>
+        <div class="gb-form-grid">
+          <label class="gb-field">
+            <span>Monitored Client IPs (blank = all LAN, comma-separated)</span>
+            <input id="cfg-targets" class="gb-input mono" type="text" placeholder="192.168.1.10, 192.168.1.25">
+          </label>
+          <label class="gb-field">
+            <span>WAN Egress Interface (default: auto)</span>
+            <input id="cfg-wan" class="gb-input mono" type="text" placeholder="auto">
+          </label>
+        </div>
+        <div class="gb-form-actions">
+          <button id="save-config" class="gb-btn is-primary" type="button">Save Settings</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="learned-section" class="gb-section" aria-label="Learned game servers">
+      <div class="gb-section-head">
+        <h2>Learned Game Servers</h2>
+        <span id="learned-count" class="gb-count">0</span>
+      </div>
+      <div id="learned-empty" class="gb-empty" hidden>No learned game servers yet.</div>
+      <div id="learned-wrap" class="gb-table-wrap" hidden>
+        <table class="gb-table">
+          <thead>
+            <tr>
+              <th scope="col">Subnet &amp; Ports</th>
+              <th scope="col">Hits</th>
+              <th scope="col">Sample TX/RX Avg</th>
+              <th scope="col">Label</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="learned"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="sessions-section" class="gb-section" aria-label="Recent match history">
+      <div class="gb-section-head gb-section-head-split">
+        <div class="gb-section-title-group">
+          <h2>Recent Match History</h2>
+          <span id="sessions-count" class="gb-count">0</span>
+        </div>
+        <button id="clear-sessions" class="gb-btn is-danger" type="button" disabled>Clear History</button>
+      </div>
+      <div id="sessions-empty" class="gb-empty" hidden>No recent match sessions.</div>
+      <div id="sessions-wrap" class="gb-table-wrap" hidden>
+        <table class="gb-table">
+          <thead>
+            <tr>
+              <th scope="col">Time</th>
+              <th scope="col">Duration</th>
+              <th scope="col">Client → Server</th>
+              <th scope="col">Label</th>
+              <th scope="col">Peak PPS</th>
+              <th scope="col">Traffic</th>
+              <th scope="col">EF</th>
+            </tr>
+          </thead>
+          <tbody id="sessions"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script src="./index.js" defer></script>
+</body>
+</html>

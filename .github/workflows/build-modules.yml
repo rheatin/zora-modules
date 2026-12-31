@@ -52,7 +52,7 @@ jobs:
         with:
           workspaces: |
             zora-mod-ap-ssh
-            zora-mod-game-radar
+            zora-mod-game-boost
           key: test-all-modules
 
       - name: Check UI bridges
@@ -60,9 +60,9 @@ jobs:
           node --check zora-mod-ap-ssh/ui/index.js
           node --check zora-mod-ap-ssh/luci/ap_ssh.js
           node zora-mod-ap-ssh/tests/ui_bridge.mjs
-          node --check zora-mod-game-radar/ui/index.js
-          node --check zora-mod-game-radar/luci/game_radar.js
-          node zora-mod-game-radar/tests/ui_bridge.mjs
+          node --check zora-mod-game-boost/ui/index.js
+          node --check zora-mod-game-boost/luci/game_boost.js
+          node zora-mod-game-boost/tests/ui_bridge.mjs
 
       - name: Cargo test & clippy (zora-mod-ap-ssh)
         working-directory: zora-mod-ap-ssh
@@ -70,8 +70,8 @@ jobs:
           cargo test --all-targets
           cargo clippy --all-targets -- -D warnings
 
-      - name: Cargo test & clippy (zora-mod-game-radar)
-        working-directory: zora-mod-game-radar
+      - name: Cargo test & clippy (zora-mod-game-boost)
+        working-directory: zora-mod-game-boost
         run: |
           cargo test --all-targets
           cargo clippy --all-targets -- -D warnings
@@ -141,7 +141,7 @@ jobs:
         with:
           workspaces: |
             zora-mod-ap-ssh
-            zora-mod-game-radar
+            zora-mod-game-boost
           key: musl-all-modules-${{ matrix.arch }}
 
       - name: Build static musl binaries
@@ -149,7 +149,7 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.linker }}
         run: |
           set -euo pipefail
-          for MOD in zora-mod-ap-ssh zora-mod-game-radar; do
+          for MOD in zora-mod-ap-ssh zora-mod-game-boost; do
             (cd "$MOD" && cargo build --release --target ${{ matrix.target }})
           done
 
@@ -158,7 +158,7 @@ jobs:
           ZORA_MODULE_SIGNING_KEY: ${{ secrets.ZORA_MODULE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          for MOD in zora-mod-ap-ssh zora-mod-game-radar; do
+          for MOD in zora-mod-ap-ssh zora-mod-game-boost; do
             PKG="${MOD}-${{ matrix.arch }}-musl"
             OUT="dist/$PKG"
             rm -rf "$OUT"
@@ -188,9 +188,9 @@ jobs:
             dist/zora-mod-ap-ssh-${{ matrix.arch }}-musl.tar.gz
             dist/zora-mod-ap-ssh-${{ matrix.arch }}-musl.tar.gz.sha256
             dist/manifest-zora-mod-ap-ssh-${{ matrix.arch }}.json
-            dist/zora-mod-game-radar-${{ matrix.arch }}-musl.tar.gz
-            dist/zora-mod-game-radar-${{ matrix.arch }}-musl.tar.gz.sha256
-            dist/manifest-zora-mod-game-radar-${{ matrix.arch }}.json
+            dist/zora-mod-game-boost-${{ matrix.arch }}-musl.tar.gz
+            dist/zora-mod-game-boost-${{ matrix.arch }}-musl.tar.gz.sha256
+            dist/manifest-zora-mod-game-boost-${{ matrix.arch }}.json
 
   release:
     name: Generate signed catalog & publish release
@@ -235,11 +235,11 @@ jobs:
             --homepage "https://github.com/${{ github.repository }}" \
             --key-env ZORA_MODULE_SIGNING_KEY \
             --manifest zora-mod-ap-ssh/manifest.json \
-            --manifest zora-mod-game-radar/manifest.json \
+            --manifest zora-mod-game-boost/manifest.json \
             --artifact "x86_64=dist/zora-mod-ap-ssh-x86_64-musl.tar.gz:dist/manifest-zora-mod-ap-ssh-x86_64.json" \
             --artifact "aarch64=dist/zora-mod-ap-ssh-aarch64-musl.tar.gz:dist/manifest-zora-mod-ap-ssh-aarch64.json" \
-            --artifact "x86_64=dist/zora-mod-game-radar-x86_64-musl.tar.gz:dist/manifest-zora-mod-game-radar-x86_64.json" \
-            --artifact "aarch64=dist/zora-mod-game-radar-aarch64-musl.tar.gz:dist/manifest-zora-mod-game-radar-aarch64.json"
+            --artifact "x86_64=dist/zora-mod-game-boost-x86_64-musl.tar.gz:dist/manifest-zora-mod-game-boost-x86_64.json" \
+            --artifact "aarch64=dist/zora-mod-game-boost-aarch64-musl.tar.gz:dist/manifest-zora-mod-game-boost-aarch64.json"
           cat dist/index.json
 
       - name: Upload catalog bundle artifact
@@ -251,10 +251,10 @@ jobs:
             dist/zora-mod-ap-ssh-x86_64-musl.tar.gz.sha256
             dist/zora-mod-ap-ssh-aarch64-musl.tar.gz
             dist/zora-mod-ap-ssh-aarch64-musl.tar.gz.sha256
-            dist/zora-mod-game-radar-x86_64-musl.tar.gz
-            dist/zora-mod-game-radar-x86_64-musl.tar.gz.sha256
-            dist/zora-mod-game-radar-aarch64-musl.tar.gz
-            dist/zora-mod-game-radar-aarch64-musl.tar.gz.sha256
+            dist/zora-mod-game-boost-x86_64-musl.tar.gz
+            dist/zora-mod-game-boost-x86_64-musl.tar.gz.sha256
+            dist/zora-mod-game-boost-aarch64-musl.tar.gz
+            dist/zora-mod-game-boost-aarch64-musl.tar.gz.sha256
             dist/index.json
 
       - name: Publish GitHub Release
@@ -268,8 +268,8 @@ jobs:
             dist/zora-mod-ap-ssh-x86_64-musl.tar.gz.sha256
             dist/zora-mod-ap-ssh-aarch64-musl.tar.gz
             dist/zora-mod-ap-ssh-aarch64-musl.tar.gz.sha256
-            dist/zora-mod-game-radar-x86_64-musl.tar.gz
-            dist/zora-mod-game-radar-x86_64-musl.tar.gz.sha256
-            dist/zora-mod-game-radar-aarch64-musl.tar.gz
-            dist/zora-mod-game-radar-aarch64-musl.tar.gz.sha256
+            dist/zora-mod-game-boost-x86_64-musl.tar.gz
+            dist/zora-mod-game-boost-x86_64-musl.tar.gz.sha256
+            dist/zora-mod-game-boost-aarch64-musl.tar.gz
+            dist/zora-mod-game-boost-aarch64-musl.tar.gz.sha256
             dist/index.json

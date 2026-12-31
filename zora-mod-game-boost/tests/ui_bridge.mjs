@@ -11,7 +11,7 @@ const source = fs.readFileSync(uiPath, 'utf8');
 const html = fs.readFileSync(htmlPath, 'utf8');
 
 // Static CSP contract checks on index.html.
-assert.match(html, /data-zora-module="zora\.game\.radar"/, 'declares zora.game.radar module attribute');
+assert.match(html, /data-zora-module="zora\.game\.boost"/, 'declares zora.game.boost module attribute');
 assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)/i, 'must not contain inline <script>');
 assert.doesNotMatch(html, /\son[a-z]+\s*=/i, 'must not contain inline event handlers');
 assert.doesNotMatch(html, /\.svg\b/i, 'must not reference .svg assets');
@@ -87,12 +87,12 @@ ctx.postMessage = function (msg) {
   const handler = listeners['win:message'];
   if (!handler) return;
   assert.equal(msg.type, 'zora-module-request');
-  assert.equal(msg.moduleId, 'zora.game.radar');
+  assert.equal(msg.moduleId, 'zora.game.boost');
   let data;
   if (msg.action === 'live') {
     data = {
       success: true,
-      id: 'zora.game.radar',
+      id: 'zora.game.boost',
       action: 'live',
       data: {
         ok: true,
@@ -130,7 +130,7 @@ ctx.postMessage = function (msg) {
   } else if (msg.action === 'config_get') {
     data = {
       success: true,
-      id: 'zora.game.radar',
+      id: 'zora.game.boost',
       action: 'config_get',
       data: {
         ok: true,
@@ -146,7 +146,7 @@ ctx.postMessage = function (msg) {
   } else if (msg.action === 'learned_list') {
     data = {
       success: true,
-      id: 'zora.game.radar',
+      id: 'zora.game.boost',
       action: 'learned_list',
       data: {
         ok: true,
@@ -168,7 +168,7 @@ ctx.postMessage = function (msg) {
   } else {
     data = {
       success: true,
-      id: 'zora.game.radar',
+      id: 'zora.game.boost',
       action: 'sessions_list',
       data: {
         ok: true,
@@ -202,14 +202,14 @@ ctx.globalThis = ctx;
 vm.createContext(ctx);
 vm.runInContext(source, ctx, { filename: uiPath });
 
-const ui = ctx.window.ZoraGameRadarUI;
+const ui = ctx.window.ZoraGameBoostUI;
 assert.ok(ui, 'UI export present');
 assert.equal(ui.REQUEST_TIMEOUT_MS, 15000);
 
 // 1. Direct payload and broker envelope unwrapping.
 const direct = { ok: true, active_flows: [{ src_ip: '192.168.1.10' }] };
 assert.equal(ui.payloadOf(direct), direct);
-const envelope = { success: true, id: 'zora.game.radar', action: 'live', data: direct };
+const envelope = { success: true, id: 'zora.game.boost', action: 'live', data: direct };
 assert.equal(ui.payloadOf(envelope), direct);
 
 // 2. Refresh must unwrap all 4 broker envelopes cleanly.

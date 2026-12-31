@@ -1,4 +1,4 @@
-//! Zora L2 local hot-loadable mobile game UDP radar module (`zora.game.radar`).
+//! Zora L2 local hot-loadable mobile game UDP radar module (`zora.game.boost`).
 //!
 //! Read actions: `status`, `live`, `config_get`, `learned_list`, `sessions_list`, `ui_schema`.
 //! Write actions: `config_set`, `learned_label`, `learned_exclude`,
@@ -43,7 +43,7 @@ use crate::radar::{
     MAX_LEARNED, MAX_SESSIONS,
 };
 
-pub const MODULE_ID: &str = "zora.game.radar";
+pub const MODULE_ID: &str = "zora.game.boost";
 pub const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MANIFEST_JSON: &str = include_str!("../manifest.json");
 
@@ -64,19 +64,19 @@ const RADAR_SLEEP_SLICE_MS: u64 = 50;
 
 /// Parsed bundled manifest.
 pub fn module_manifest() -> ModuleManifest {
-    serde_json::from_str(MANIFEST_JSON).expect("bundled zora.game.radar manifest must be valid JSON")
+    serde_json::from_str(MANIFEST_JSON).expect("bundled zora.game.boost manifest must be valid JSON")
 }
 
 /// Runtime options supplied by CLI or tests.
 #[derive(Debug, Clone)]
-pub struct GameRadarConfig {
+pub struct GameBoostConfig {
     /// Module root or `<root>/data` directory (normalized flat — never `data/data/`).
     pub data_dir: PathBuf,
     /// Optional fixture directory providing `nf_conntrack` and `route` files.
     pub fixture_dir: Option<PathBuf>,
 }
 
-impl GameRadarConfig {
+impl GameBoostConfig {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
@@ -97,8 +97,8 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Normalize `--data-dir` so both `/etc/zora/modules/zora.game.radar` and
-/// `/etc/zora/modules/zora.game.radar/data` resolve to the same flat `.../data`
+/// Normalize `--data-dir` so both `/etc/zora/modules/zora.game.boost` and
+/// `/etc/zora/modules/zora.game.boost/data` resolve to the same flat `.../data`
 /// directory with `0700` permissions and owner/non-symlink verification.
 pub fn resolve_storage_dir(input: &Path) -> Result<PathBuf, ModuleError> {
     let uid = unsafe { libc::getuid() };
@@ -661,15 +661,15 @@ impl SharedState {
             "ok": true,
             "schema_version": 1,
             "module_id": MODULE_ID,
-            "title": { "zh": "游戏", "en": "Gaming" },
-            "badge": "L2 · Game Radar",
+            "title": { "zh": "游戏加速", "en": "Game Boost" },
+            "badge": "L2 · Game Boost",
             "description": {
                 "zh": "手游直连对局自动识别、服务器学习与精准 EF 加标",
                 "en": "Auto-detect mobile game UDP match flows, server learning, and surgical EF tagging",
             },
             "poll_sec": 3,
             "card": {
-                "widget_id": "game_radar",
+                "widget_id": "game_boost",
                 "def_w": 4,
                 "def_h": 2,
                 "status_pill": status_pill,
@@ -691,8 +691,8 @@ impl SharedState {
                         "type": "bool",
                         "label": { "zh": "精准单流 EF 加标", "en": "Surgical EF DSCP Tagging" },
                         "help": {
-                            "zh": "仅将识别出的手游对局五元组写入 inet zora_game_radar，进入 qosmate 1:11 最高优队列",
-                            "en": "Writes detected game flows into inet zora_game_radar -> qosmate 1:11 queue",
+                            "zh": "仅将识别出的手游对局五元组写入 inet zora_game_boost，进入 qosmate 1:11 最高优队列",
+                            "en": "Writes detected game flows into inet zora_game_boost -> qosmate 1:11 queue",
                         },
                         "value": cfg.auto_tag_ef,
                     },
@@ -819,12 +819,12 @@ fn run_single_radar_tick(
             .process_snapshot(&parsed, &cfg, now_mono_ms, now_unix);
         if outcome.sessions_dirty {
             if let Err(e) = guard.persist_sessions() {
-                eprintln!("zora.game.radar: persist sessions failed: {e}");
+                eprintln!("zora.game.boost: persist sessions failed: {e}");
             }
         }
         if outcome.learned_dirty {
             if let Err(e) = guard.persist_learned() {
-                eprintln!("zora.game.radar: persist learned failed: {e}");
+                eprintln!("zora.game.boost: persist learned failed: {e}");
             }
         }
         (
@@ -858,10 +858,10 @@ fn run_single_radar_tick(
     }
 }
 
-/// Live L2 module instance for `zora.game.radar`.
-pub struct GameRadarModule {
+/// Live L2 module instance for `zora.game.boost`.
+pub struct GameBoostModule {
     manifest: ModuleManifest,
-    runtime_cfg: GameRadarConfig,
+    runtime_cfg: GameBoostConfig,
     epoch: Instant,
     started: bool,
     state: Option<Arc<Mutex<SharedState>>>,
@@ -870,8 +870,8 @@ pub struct GameRadarModule {
     radar_thread: Option<JoinHandle<()>>,
 }
 
-impl GameRadarModule {
-    pub fn new(runtime_cfg: GameRadarConfig) -> Self {
+impl GameBoostModule {
+    pub fn new(runtime_cfg: GameBoostConfig) -> Self {
         let nft = Arc::new(Mutex::new(NftController::new(
             runtime_cfg.fixture_dir.clone(),
         )));
@@ -932,12 +932,12 @@ impl GameRadarModule {
         };
         if learned_backfilled {
             if let Err(e) = shared_inner.persist_learned() {
-                eprintln!("zora.game.radar: persist backfilled learned failed: {e}");
+                eprintln!("zora.game.boost: persist backfilled learned failed: {e}");
             }
         }
         if sessions_backfilled {
             if let Err(e) = shared_inner.persist_sessions() {
-                eprintln!("zora.game.radar: persist backfilled sessions failed: {e}");
+                eprintln!("zora.game.boost: persist backfilled sessions failed: {e}");
             }
         }
 
@@ -1376,13 +1376,13 @@ impl GameRadarModule {
     }
 }
 
-impl Drop for GameRadarModule {
+impl Drop for GameBoostModule {
     fn drop(&mut self) {
         self.stop_radar_thread();
     }
 }
 
-impl ZoraModule for GameRadarModule {
+impl ZoraModule for GameBoostModule {
     fn id(&self) -> &str {
         MODULE_ID
     }
@@ -1437,7 +1437,7 @@ impl ZoraModule for GameRadarModule {
 }
 
 /// Dispatch one L2 wire request while enforcing manifest read/write ACLs.
-pub fn handle_request(module: &mut GameRadarModule, request: &WireRequest) -> WireResponse {
+pub fn handle_request(module: &mut GameBoostModule, request: &WireRequest) -> WireResponse {
     let manifest = module.manifest().clone();
     match request {
         WireRequest::Hello { protocol } => {
@@ -1494,7 +1494,7 @@ pub fn handle_request(module: &mut GameRadarModule, request: &WireRequest) -> Wi
 /// Serve one connected L2 client until `stop` or clean EOF.
 pub fn serve_connection(
     mut stream: UnixStream,
-    module: &mut GameRadarModule,
+    module: &mut GameBoostModule,
 ) -> Result<(), ModuleError> {
     loop {
         let Some(request) = read_frame_opt::<_, WireRequest>(&mut stream)? else {
@@ -1512,7 +1512,7 @@ pub fn serve_connection(
 /// Serve one connected L2 client sharing module state with other connections.
 pub fn serve_connection_shared(
     mut stream: UnixStream,
-    module: Arc<Mutex<GameRadarModule>>,
+    module: Arc<Mutex<GameBoostModule>>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), ModuleError> {
     loop {
@@ -1551,7 +1551,7 @@ mod tests {
         fn new(tag: &str) -> Self {
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
-                "zora-game-radar-unit-{}-{tag}-{n}",
+                "zora-game-boost-unit-{}-{tag}-{n}",
                 std::process::id()
             ));
             let _ = fs::remove_dir_all(&path);
@@ -1569,12 +1569,12 @@ mod tests {
     fn manifest_validates_and_matches_spec() {
         let manifest = module_manifest();
         validate_manifest(&manifest).expect("manifest must validate");
-        assert_eq!(manifest.id, "zora.game.radar");
+        assert_eq!(manifest.id, "zora.game.boost");
         assert_eq!(manifest.version, "0.1.0");
         assert_eq!(manifest.kind, ModuleKind::L2);
         assert_eq!(manifest.scope, ModuleScope::Local);
         assert_eq!(manifest.min_zorad_version.as_deref(), Some("4.4.0"));
-        assert_eq!(manifest.display_name.as_deref(), Some("Game Radar"));
+        assert_eq!(manifest.display_name.as_deref(), Some("Game Boost"));
         assert_eq!(
             manifest.read_actions,
             vec![
@@ -1606,7 +1606,7 @@ mod tests {
     #[test]
     fn data_dir_normalization_never_creates_nested_data_data() {
         let td = TempRoot::new("datadir");
-        let root_arg = td.0.join("zora.game.radar");
+        let root_arg = td.0.join("zora.game.boost");
         let data_arg = root_arg.join("data");
 
         let s1 = resolve_storage_dir(&root_arg).expect("resolve root");
@@ -1620,7 +1620,7 @@ mod tests {
     fn confined_persistence_and_all_rpc_actions_work() {
         let td = TempRoot::new("rpc");
         let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        let data_dir = td.0.join("zora.game.radar/data");
+        let data_dir = td.0.join("zora.game.boost/data");
 
         // Seed learned + sessions files via ConfinedDir before starting module.
         let storage = resolve_storage_dir(&data_dir).unwrap();
@@ -1680,8 +1680,8 @@ mod tests {
         )
         .unwrap();
 
-        let cfg = GameRadarConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
-        let mut module = GameRadarModule::new(cfg);
+        let cfg = GameBoostConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
+        let mut module = GameBoostModule::new(cfg);
         let ctx = ModuleContext::new(&data_dir, MODULE_ID);
         module.start(&ctx).expect("start");
 
@@ -1797,7 +1797,7 @@ mod tests {
     fn ui_schema_v1_contract_covers_idle_active_and_config_sections() {
         let td = TempRoot::new("ui_schema");
         let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        let data_dir = td.0.join("zora.game.radar/data");
+        let data_dir = td.0.join("zora.game.boost/data");
 
         let storage = resolve_storage_dir(&data_dir).unwrap();
         let confined = ConfinedDir::open(&storage).unwrap();
@@ -1856,8 +1856,8 @@ mod tests {
         )
         .unwrap();
 
-        let cfg = GameRadarConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
-        let mut module = GameRadarModule::new(cfg);
+        let cfg = GameBoostConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
+        let mut module = GameBoostModule::new(cfg);
         let ctx = ModuleContext::new(&data_dir, MODULE_ID);
         module.start(&ctx).expect("start");
 
@@ -1875,14 +1875,14 @@ mod tests {
         };
 
         assert_eq!(data["schema_version"], json!(1));
-        assert_eq!(data["module_id"], json!("zora.game.radar"));
-        assert_eq!(data["title"], json!({ "zh": "游戏", "en": "Gaming" }));
-        assert_eq!(data["badge"], json!("L2 · Game Radar"));
+        assert_eq!(data["module_id"], json!("zora.game.boost"));
+        assert_eq!(data["title"], json!({ "zh": "游戏加速", "en": "Game Boost" }));
+        assert_eq!(data["badge"], json!("L2 · Game Boost"));
         assert_eq!(data["poll_sec"], json!(3));
 
         // Card structure & blocks
         let card = &data["card"];
-        assert_eq!(card["widget_id"], json!("game_radar"));
+        assert_eq!(card["widget_id"], json!("game_boost"));
         assert_eq!(card["def_w"], json!(4));
         assert_eq!(card["def_h"], json!(2));
         let blocks = card["blocks"].as_array().expect("card.blocks array");
@@ -2047,7 +2047,7 @@ mod tests {
     fn ui_schema_and_rpcs_emit_geo_cc_geo_and_region_badges_without_xdb() {
         let td = TempRoot::new("geo_ui_schema");
         let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        let data_dir = td.0.join("zora.game.radar/data");
+        let data_dir = td.0.join("zora.game.boost/data");
 
         let storage = resolve_storage_dir(&data_dir).unwrap();
         let confined = ConfinedDir::open(&storage).unwrap();
@@ -2110,8 +2110,8 @@ mod tests {
         )
         .unwrap();
 
-        let cfg = GameRadarConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
-        let mut module = GameRadarModule::new(cfg);
+        let cfg = GameBoostConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
+        let mut module = GameBoostModule::new(cfg);
         let ctx = ModuleContext::new(&data_dir, MODULE_ID);
         module.start(&ctx).expect("start");
 
@@ -2261,7 +2261,7 @@ mod tests {
         )
         .unwrap();
 
-        let data_dir = td.0.join("zora.game.radar/data");
+        let data_dir = td.0.join("zora.game.boost/data");
         let storage = resolve_storage_dir(&data_dir).unwrap();
         let confined = ConfinedDir::open(&storage).unwrap();
 
@@ -2361,8 +2361,8 @@ mod tests {
         )
         .unwrap();
 
-        let cfg = GameRadarConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
-        let mut module = GameRadarModule::new(cfg);
+        let cfg = GameBoostConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
+        let mut module = GameBoostModule::new(cfg);
         let ctx = ModuleContext::new(&data_dir, MODULE_ID);
         module.start(&ctx).expect("start");
 

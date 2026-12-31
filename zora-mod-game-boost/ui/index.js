@@ -1,10 +1,10 @@
-// CSP-safe external UI script for the sandboxed zora.game.radar module iframe.
+// CSP-safe external UI script for the sandboxed zora.game.boost module iframe.
 // Talks only through the host postMessage bridge, uses textContent for every
 // dynamic value, and never accesses host credentials.
 (function () {
   'use strict';
 
-  var MODULE_ID = 'zora.game.radar';
+  var MODULE_ID = 'zora.game.boost';
   var REQUEST_TIMEOUT_MS = 15000;
   var LIVE_POLL_MS = 3000;
   var pending = Object.create(null);
@@ -106,13 +106,13 @@
       return el('td', primaryCls || null, primaryText);
     }
     var td = el('td');
-    var wrap = el('div', 'gr-inline');
+    var wrap = el('div', 'gb-inline');
     wrap.appendChild(el('span', primaryCls || null, primaryText));
     if (appTxt) {
-      wrap.appendChild(el('span', hasManualLabel ? 'gr-pill' : 'gr-pill is-accent', appTxt));
+      wrap.appendChild(el('span', hasManualLabel ? 'gb-pill' : 'gb-pill is-accent', appTxt));
     }
     if (geoTxt) {
-      wrap.appendChild(el('span', 'gr-pill', geoTxt));
+      wrap.appendChild(el('span', 'gb-pill', geoTxt));
     }
     td.appendChild(wrap);
     return td;
@@ -126,19 +126,19 @@
       return el('td', null, fallbackText || '—');
     }
     var td = el('td');
-    var wrap = el('div', 'gr-inline');
+    var wrap = el('div', 'gb-inline');
     if (lbl) {
-      wrap.appendChild(el('span', 'gr-pill is-accent', lbl));
+      wrap.appendChild(el('span', 'gb-pill is-accent', lbl));
       if (app && app !== lbl) {
-        wrap.appendChild(el('span', 'gr-pill', app));
+        wrap.appendChild(el('span', 'gb-pill', app));
       }
     } else if (app) {
-      wrap.appendChild(el('span', 'gr-pill is-accent', app));
+      wrap.appendChild(el('span', 'gb-pill is-accent', app));
     } else {
       wrap.appendChild(el('span', null, fallbackText || '—'));
     }
     if (geoTxt) {
-      wrap.appendChild(el('span', 'gr-pill', geoTxt));
+      wrap.appendChild(el('span', 'gb-pill', geoTxt));
     }
     td.appendChild(wrap);
     return td;
@@ -248,20 +248,20 @@
     var info = nftStatusInfo(lv);
     var pill = byId('nft-pill');
     if (pill) {
-      pill.className = 'gr-pill' + (info.cls ? (' ' + info.cls) : '');
+      pill.className = 'gb-pill' + (info.cls ? (' ' + info.cls) : '');
       pill.textContent = info.text;
     }
 
     var cards = [
-      { label: 'Radar State', value: lv.enabled === false ? 'Paused' : 'Monitoring' },
+      { label: 'Boost State', value: lv.enabled === false ? 'Paused' : 'Monitoring' },
       { label: 'WAN Interface', value: String(lv.wan_iface || cf.resolved_wan_iface || cf.wan_iface || 'auto'), mono: true },
       { label: 'EF Tagged Packets', value: String(Number(lv.ef_packets || 0)), mono: true },
       { label: 'EF Tagged Traffic', value: fmtBytes(lv.ef_bytes || 0), mono: true }
     ];
     for (var i = 0; i < cards.length; i++) {
-      var c = el('article', 'gr-card gr-kpi');
-      c.appendChild(el('span', 'gr-kpi-label', cards[i].label));
-      c.appendChild(el('strong', 'gr-kpi-val' + (cards[i].mono ? ' mono' : ''), cards[i].value));
+      var c = el('article', 'gb-card gb-kpi');
+      c.appendChild(el('span', 'gb-kpi-label', cards[i].label));
+      c.appendChild(el('strong', 'gb-kpi-val' + (cards[i].mono ? ' mono' : ''), cards[i].value));
       host.appendChild(c);
     }
   }
@@ -284,11 +284,11 @@
       tr.appendChild(el('td', 'mono', fmtNum(f.rx_tx_ratio, 2) + '×'));
       tr.appendChild(el('td', 'mono', fmtDuration(f.duration_s)));
 
-      var flagCell = el('td', 'gr-flags');
-      if (f.ef_tagged) flagCell.appendChild(el('span', 'gr-pill is-ok', 'EF'));
-      if (f.is_sibling) flagCell.appendChild(el('span', 'gr-pill is-accent', 'Sibling'));
-      if (f.fast_path) flagCell.appendChild(el('span', 'gr-pill is-ok', 'Fast-Path'));
-      if (!f.ef_tagged && !f.is_sibling && !f.fast_path) flagCell.appendChild(el('span', 'gr-muted', '—'));
+      var flagCell = el('td', 'gb-flags');
+      if (f.ef_tagged) flagCell.appendChild(el('span', 'gb-pill is-ok', 'EF'));
+      if (f.is_sibling) flagCell.appendChild(el('span', 'gb-pill is-accent', 'Sibling'));
+      if (f.fast_path) flagCell.appendChild(el('span', 'gb-pill is-ok', 'Fast-Path'));
+      if (!f.ef_tagged && !f.is_sibling && !f.fast_path) flagCell.appendChild(el('span', 'gb-muted', '—'));
       tr.appendChild(flagCell);
       tbody.appendChild(tr);
     }
@@ -334,12 +334,12 @@
         tr.appendChild(el('td', 'mono', fmtNum(item.sample_tx_avg, 0) + ' / ' + fmtNum(item.sample_rx_avg, 0) + ' B'));
 
         var labelTd = el('td');
-        var labelWrap = el('div', 'gr-inline');
-        var inp = el('input', 'gr-input gr-input-sm');
+        var labelWrap = el('div', 'gb-inline');
+        var inp = el('input', 'gb-input gb-input-sm');
         inp.type = 'text';
         inp.value = item.label || '';
         inp.placeholder = itemApp ? ('AppID: ' + itemApp) : 'Game label';
-        var saveLbl = el('button', 'gr-btn is-sm', 'Save');
+        var saveLbl = el('button', 'gb-btn is-sm', 'Save');
         saveLbl.type = 'button';
         saveLbl.addEventListener('click', function () {
           saveLbl.disabled = true;
@@ -354,8 +354,8 @@
         tr.appendChild(labelTd);
 
         var actTd = el('td');
-        var actWrap = el('div', 'gr-inline');
-        var exBtn = el('button', 'gr-btn is-sm', item.excluded ? 'Restore' : 'Exclude');
+        var actWrap = el('div', 'gb-inline');
+        var exBtn = el('button', 'gb-btn is-sm', item.excluded ? 'Restore' : 'Exclude');
         exBtn.type = 'button';
         exBtn.addEventListener('click', function () {
           exBtn.disabled = true;
@@ -364,7 +364,7 @@
             .catch(function (err) { showError('Exclude toggle failed: ' + (err && err.message ? err.message : String(err))); })
             .finally(function () { exBtn.disabled = false; });
         });
-        var delBtn = el('button', 'gr-btn is-sm is-danger', 'Delete');
+        var delBtn = el('button', 'gb-btn is-sm is-danger', 'Delete');
         delBtn.type = 'button';
         delBtn.addEventListener('click', function () {
           delBtn.disabled = true;
@@ -403,7 +403,7 @@
       tr.appendChild(el('td', 'mono', fmtNum(s.peak_tx_pps, 0) + ' / ' + fmtNum(s.peak_rx_pps, 0)));
       tr.appendChild(el('td', 'mono', fmtBytes((Number(s.tx_bytes) || 0) + (Number(s.rx_bytes) || 0))));
       var efTd = el('td');
-      efTd.appendChild(el('span', 'gr-pill' + (s.ef_tagged ? ' is-ok' : ''), s.ef_tagged ? 'EF' : '—'));
+      efTd.appendChild(el('span', 'gb-pill' + (s.ef_tagged ? ' is-ok' : ''), s.ef_tagged ? 'EF' : '—'));
       tr.appendChild(efTd);
       tbody.appendChild(tr);
     }
@@ -456,7 +456,7 @@
       var activeCnt = Array.isArray(live.active_flows) ? live.active_flows.length : 0;
       setText('status', activeCnt + ' active flow' + (activeCnt === 1 ? '' : 's'));
     }).catch(function (err) {
-      showError('Failed to load Game Radar data: ' + (err && err.message ? err.message : String(err)));
+      showError('Failed to load Game Boost data: ' + (err && err.message ? err.message : String(err)));
       setText('status', 'Error');
     }).finally(function () {
       if (btn) btn.disabled = false;
@@ -477,7 +477,7 @@
     }, LIVE_POLL_MS);
   }
 
-  window.ZoraGameRadarUI = {
+  window.ZoraGameBoostUI = {
     request: request,
     refresh: refresh,
     payloadOf: payloadOf,

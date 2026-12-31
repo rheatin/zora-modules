@@ -1,7 +1,0 @@
-table inet zora_game_radar {
-	chain post {
-		type filter hook postrouting priority mangle - 5; policy accept;
-		oifname != "pppoe-wan" return
-		meta l4proto udp ip saddr . ip daddr . udp dport @active_flows ip dscp set ef counter packets 1420 bytes 184600 comment "zora-game-radar:ef"
-	}
-}

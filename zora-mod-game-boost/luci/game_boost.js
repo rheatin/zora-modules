@@ -9,8 +9,8 @@
 var esc = (dom && dom.esc) ? dom.esc : zrpc.esc;
 var safeCall = zrpc.safeCall;
 var toast = zrpc.toast;
-var MODULE_ID = 'zora.game.radar';
-var WIDGET_ID = 'game_radar';
+var MODULE_ID = 'zora.game.boost';
+var WIDGET_ID = 'game_boost';
 var LIVE_POLL_MS = 3000;
 
 function L(zh, en) { return zi18n.isEn() ? en : zh; }
@@ -246,13 +246,13 @@ function renderLearnedInnerHtml(items) {
 					(excluded ? ('<span class="badge-pill is-xs is-warn">' + esc(L('已排除', 'Excluded')) + '</span>') : '') +
 				'</div>' +
 				'<div class="zora-btn-row">' +
-					'<button type="button" class="btn-ghost is-sm" data-gr-exclude="' + esc(id) + '" data-gr-excluded="' + (excluded ? '1' : '0') + '">' + esc(excluded ? L('恢复', 'Restore') : L('排除', 'Exclude')) + '</button>' +
-					'<button type="button" class="btn-ghost is-sm is-danger-txt" data-gr-del="' + esc(id) + '">' + esc(L('删除', 'Delete')) + '</button>' +
+					'<button type="button" class="btn-ghost is-sm" data-gb-exclude="' + esc(id) + '" data-gb-excluded="' + (excluded ? '1' : '0') + '">' + esc(excluded ? L('恢复', 'Restore') : L('排除', 'Exclude')) + '</button>' +
+					'<button type="button" class="btn-ghost is-sm is-danger-txt" data-gb-del="' + esc(id) + '">' + esc(L('删除', 'Delete')) + '</button>' +
 				'</div>' +
 			'</div>' +
 			'<div class="zora-inline-form">' +
-				'<input type="text" class="zora-input" data-gr-label-input="' + esc(id) + '" value="' + esc(label) + '" placeholder="' + esc(placeholder) + '" style="min-width:120px;flex:1 1 140px;">' +
-				'<button type="button" class="micro-pill" data-gr-label-save="' + esc(id) + '" style="cursor:pointer;">' + esc(L('保存标签', 'Save Label')) + '</button>' +
+				'<input type="text" class="zora-input" data-gb-label-input="' + esc(id) + '" value="' + esc(label) + '" placeholder="' + esc(placeholder) + '" style="min-width:120px;flex:1 1 140px;">' +
+				'<button type="button" class="micro-pill" data-gb-label-save="' + esc(id) + '" style="cursor:pointer;">' + esc(L('保存标签', 'Save Label')) + '</button>' +
 			'</div>' +
 		'</div>';
 	}).join('');
@@ -417,7 +417,7 @@ function renderCardFlowsHtml(flows, ov) {
 		var cliName = srcIp !== '—' ? lookupClientName(ov, srcIp) : '';
 		var srcTip = cliName ? (cliName + ' · ' + L('点击查看设备', 'Inspect device')) : L('点击查看设备', 'Inspect device');
 		var srcHtml = (canInspect && srcIp !== '—')
-			? ('<button type="button" class="mono tabular" data-gr-open-ip="' + esc(srcIp) + '" title="' + esc(srcTip) + '" style="appearance:none;background:none;border:0;padding:0;margin:0;font:inherit;font-weight:600;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:2px;">' + esc(srcIp) + '</button>')
+			? ('<button type="button" class="mono tabular" data-gb-open-ip="' + esc(srcIp) + '" title="' + esc(srcTip) + '" style="appearance:none;background:none;border:0;padding:0;margin:0;font:inherit;font-weight:600;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:2px;">' + esc(srcIp) + '</button>')
 			: ('<strong class="mono tabular" style="font-weight:600;color:var(--ink-primary);">' + esc(srcIp) + '</strong>');
 		return '<div style="display:flex;flex-direction:column;gap:4px;padding:7px 10px;border-radius:11px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;">' +
 			'<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;font-size:12px;line-height:1.3;">' +
@@ -468,7 +468,7 @@ function renderCardRecentHtml(d) {
 	if (!list.length) {
 		if (activeCnt > 0) return '';
 		var hint = !d.enabled
-			? L('游戏雷达已停用 · 可在设置中开启', 'Game Radar paused · Enable in Settings')
+			? L('游戏加速已停用 · 可在设置中开启', 'Game Boost paused · Enable in Settings')
 			: L('等待手游直连对局流… · 出口 ' + d.wan_iface, 'Waiting for direct mobile game flows… · WAN ' + d.wan_iface);
 		return '<div class="zora-muted-note mono" style="font-size:11.5px;padding:8px 10px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);text-align:center;overflow-wrap:anywhere;">' + esc(hint) + '</div>';
 	}
@@ -513,9 +513,9 @@ return baseclass.extend({
 		var self = this, startTs = Date.now();
 		if (!host) return Promise.resolve(false);
 		if (!host.data) host.data = {};
-		if (host._grPromise) return host._grPromise;
+		if (host._gbPromise) return host._gbPromise;
 		if (typeof zrpc.callModuleRead !== 'function') {
-			host.data.game_radar = { available: false, error: L('模块读取 RPC 不可用', 'module_read RPC unavailable') };
+			host.data.game_boost = { available: false, error: L('模块读取 RPC 不可用', 'module_read RPC unavailable') };
 			self.renderCard(host);
 			return Promise.resolve(false);
 		}
@@ -523,42 +523,42 @@ return baseclass.extend({
 			btn.disabled = true;
 			if (btn.classList) btn.classList.add('is-spinning');
 		}
-		if (!host.data.game_radar) self.renderCard(host);
-		host._grPromise = Promise.all([
+		if (!host.data.game_boost) self.renderCard(host);
+		host._gbPromise = Promise.all([
 			readModuleAction('live'),
 			readModuleAction('status'),
 			readModuleAction('learned_list')
 		]).then(function(arr) {
 			var snap = normalizeSnapshot(arr[0], arr[1], arr[2]);
-			host.data.game_radar = snap;
+			host.data.game_boost = snap;
 			self.renderCard(host);
 			return !!snap.available;
 		}).catch(function(err) {
-			host.data.game_radar = {
+			host.data.game_boost = {
 				available: false,
 				error: (err && err.message) ? err.message : String(err || L('读取失败', 'Read failed'))
 			};
 			self.renderCard(host);
 			return false;
 		}).finally(function() {
-			host._grPromise = null;
+			host._gbPromise = null;
 			finishSpin(btn, startTs);
 		});
-		return host._grPromise;
+		return host._gbPromise;
 	},
 
 	renderCard: function(host) {
 		var ov = host && host.ov;
-		var box = (ov && typeof ov.byId === 'function') ? ov.byId('zora-gr-body') : gEl('zora-gr-body');
-		var pill = (ov && typeof ov.byId === 'function') ? ov.byId('zora-gr-pill') : gEl('zora-gr-pill');
+		var box = (ov && typeof ov.byId === 'function') ? ov.byId('zora-gb-body') : gEl('zora-gb-body');
+		var pill = (ov && typeof ov.byId === 'function') ? ov.byId('zora-gb-pill') : gEl('zora-gb-pill');
 		if (!box) return;
-		var d = host && host.data ? host.data.game_radar : null;
+		var d = host && host.data ? host.data.game_boost : null;
 		if (!d) {
 			if (pill) {
 				pill.className = 'badge-pill mono tabular';
 				pill.textContent = L('连接中…', 'Connecting…');
 			}
-			box.innerHTML = '<div class="zora-empty"><div class="spinning">' + esc(L('正在连接游戏雷达…', 'Connecting to Game Radar…')) + '</div></div>';
+			box.innerHTML = '<div class="zora-empty"><div class="spinning">' + esc(L('正在连接游戏加速…', 'Connecting to Game Boost…')) + '</div></div>';
 			return;
 		}
 		if (!d.available) {
@@ -568,9 +568,9 @@ return baseclass.extend({
 			}
 			var reason = d.error
 				? (L('模块通信异常：', 'Module error: ') + d.error)
-				: L('请在「设置 → 模块」中启用 zora.game.radar', 'Enable zora.game.radar in Settings → Modules');
+				: L('请在「设置 → 模块」中启用 zora.game.boost', 'Enable zora.game.boost in Settings → Modules');
 			if (host && typeof host.renderInactiveCard === 'function') {
-				box.innerHTML = host.renderInactiveCard(WIDGET_ID, L('游戏雷达未运行', 'Game Radar Inactive'), reason);
+				box.innerHTML = host.renderInactiveCard(WIDGET_ID, L('游戏加速未运行', 'Game Boost Inactive'), reason);
 				if (typeof host.bindHideButtons === 'function') host.bindHideButtons(box);
 			} else {
 				box.innerHTML = '<div class="zora-empty">' + esc(reason) + '</div>';
@@ -584,14 +584,14 @@ return baseclass.extend({
 			pill.textContent = pm.text;
 		}
 
-		if (!box._zoraGrBound) {
-			box._zoraGrBound = true;
+		if (!box._zoraGbBound) {
+			box._zoraGbBound = true;
 			box.addEventListener('click', function(ev) {
 				var t = ev && ev.target;
 				if (!t || !t.closest) return;
-				var ipEl = t.closest('[data-gr-open-ip]');
+				var ipEl = t.closest('[data-gb-open-ip]');
 				if (ipEl && host && host.ov && typeof host.ov.openInspector === 'function') {
-					var ip = ipEl.getAttribute('data-gr-open-ip') || '';
+					var ip = ipEl.getAttribute('data-gb-open-ip') || '';
 					if (ip) host.ov.openInspector(ip, '', false);
 				}
 			});
@@ -606,15 +606,15 @@ return baseclass.extend({
 	},
 
 	_stopPoll: function(ctrl) {
-		if (ctrl && ctrl._grPollTimer) {
-			clearInterval(ctrl._grPollTimer);
-			ctrl._grPollTimer = null;
+		if (ctrl && ctrl._gbPollTimer) {
+			clearInterval(ctrl._gbPollTimer);
+			ctrl._gbPollTimer = null;
 		}
 		if (this._pollTimer) {
 			clearInterval(this._pollTimer);
 			this._pollTimer = null;
 		}
-		if (ctrl) ctrl._grPollInFlight = false;
+		if (ctrl) ctrl._gbPollInFlight = false;
 	},
 
 	_isDrawerOpen: function(ctrl, el) {
@@ -633,8 +633,8 @@ return baseclass.extend({
 				self._stopPoll(ctrl);
 				return;
 			}
-			if (ctrl && ctrl._grPollInFlight) return;
-			if (ctrl) ctrl._grPollInFlight = true;
+			if (ctrl && ctrl._gbPollInFlight) return;
+			if (ctrl) ctrl._gbPollInFlight = true;
 			safeCall(zrpc.callModuleRead(MODULE_ID, 'live', '{}')).then(function(res) {
 				if (!self._isDrawerOpen(ctrl, el)) {
 					self._stopPoll(ctrl);
@@ -642,29 +642,29 @@ return baseclass.extend({
 				}
 				var lv = unwrapRead(res);
 				if (!lv) return;
-				if (ctrl && ctrl._grData) ctrl._grData.live = lv;
+				if (ctrl && ctrl._gbData) ctrl._gbData.live = lv;
 				self._patchLiveView(ctrl, el, lv);
 			}).finally(function() {
-				if (ctrl) ctrl._grPollInFlight = false;
+				if (ctrl) ctrl._gbPollInFlight = false;
 			});
 		}, LIVE_POLL_MS);
 		this._pollTimer = timer;
-		if (ctrl) ctrl._grPollTimer = timer;
+		if (ctrl) ctrl._gbPollTimer = timer;
 	},
 
 	_patchLiveView: function(ctrl, el, lv) {
-		var cfg = (ctrl && ctrl._grData && ctrl._grData.config) ? ctrl._grData.config : {};
-		var panel = el.querySelector ? el.querySelector('#zora-gr-live-panel') : gEl('zora-gr-live-panel');
+		var cfg = (ctrl && ctrl._gbData && ctrl._gbData.config) ? ctrl._gbData.config : {};
+		var panel = el.querySelector ? el.querySelector('#zora-gb-live-panel') : gEl('zora-gb-live-panel');
 		if (panel) panel.innerHTML = renderLiveInnerHtml(lv, cfg);
 
-		var headSt = el.querySelector ? el.querySelector('#zora-gr-head-status') : gEl('zora-gr-head-status');
+		var headSt = el.querySelector ? el.querySelector('#zora-gb-head-status') : gEl('zora-gb-head-status');
 		var st = nftStatusMeta(lv, cfg);
 		if (headSt) {
 			headSt.className = 'badge-pill' + (st.cls ? (' ' + st.cls) : '');
 			headSt.textContent = st.text;
 		}
 
-		var headFlows = el.querySelector ? el.querySelector('#zora-gr-head-flows') : gEl('zora-gr-head-flows');
+		var headFlows = el.querySelector ? el.querySelector('#zora-gb-head-flows') : gEl('zora-gb-head-flows');
 		var activeCnt = asArray(lv.active_flows).length;
 		if (headFlows) {
 			headFlows.className = 'badge-pill mono tabular' + (activeCnt > 0 ? ' is-ok' : '');
@@ -673,17 +673,17 @@ return baseclass.extend({
 
 		if (Array.isArray(lv.recent_sessions)) {
 			var nextSig = sessionsSignature(lv.recent_sessions);
-			var prevSig = ctrl ? ctrl._grSessionsSig : '';
+			var prevSig = ctrl ? ctrl._gbSessionsSig : '';
 			if (nextSig !== prevSig) {
 				if (ctrl) {
-					ctrl._grSessionsSig = nextSig;
-					if (ctrl._grData) ctrl._grData.sessions = lv.recent_sessions;
+					ctrl._gbSessionsSig = nextSig;
+					if (ctrl._gbData) ctrl._gbData.sessions = lv.recent_sessions;
 				}
-				var sessList = el.querySelector ? el.querySelector('#zora-gr-sessions-list') : gEl('zora-gr-sessions-list');
+				var sessList = el.querySelector ? el.querySelector('#zora-gb-sessions-list') : gEl('zora-gb-sessions-list');
 				if (sessList) sessList.innerHTML = renderSessionsInnerHtml(lv.recent_sessions);
-				var sessCnt = el.querySelector ? el.querySelector('#zora-gr-sessions-count') : gEl('zora-gr-sessions-count');
+				var sessCnt = el.querySelector ? el.querySelector('#zora-gb-sessions-count') : gEl('zora-gb-sessions-count');
 				if (sessCnt) sessCnt.textContent = String(lv.recent_sessions.length);
-				var clrBtn = el.querySelector ? el.querySelector('#zora-gr-clear-sessions') : gEl('zora-gr-clear-sessions');
+				var clrBtn = el.querySelector ? el.querySelector('#zora-gb-clear-sessions') : gEl('zora-gb-clear-sessions');
 				if (clrBtn) clrBtn.disabled = lv.recent_sessions.length === 0;
 			}
 		}
@@ -704,9 +704,9 @@ return baseclass.extend({
 		if (ctrl && typeof ctrl._closeAutoDirectConfig === 'function') ctrl._closeAutoDirectConfig({ keepDrawer: true });
 		if (ctrl) ctrl._activeModuleConfig = MODULE_ID;
 		el.hidden = false;
-		el.innerHTML = '<div class="zora-empty"><div class="spinning">' + esc(L('正在加载游戏雷达数据…', 'Loading Game Radar…')) + '</div></div>';
-		var reqSeq = ((ctrl && ctrl._grCfgSeq) || 0) + 1;
-		if (ctrl) ctrl._grCfgSeq = reqSeq;
+		el.innerHTML = '<div class="zora-empty"><div class="spinning">' + esc(L('正在加载游戏加速数据…', 'Loading Game Boost…')) + '</div></div>';
+		var reqSeq = ((ctrl && ctrl._gbCfgSeq) || 0) + 1;
+		if (ctrl) ctrl._gbCfgSeq = reqSeq;
 		if (typeof zrpc.callModuleRead !== 'function') {
 			el.innerHTML = '<div class="zora-empty">' + esc(L('模块读取 RPC 不可用', 'module_read RPC unavailable')) + '</div>';
 			return Promise.resolve();
@@ -717,7 +717,7 @@ return baseclass.extend({
 			safeCall(zrpc.callModuleRead(MODULE_ID, 'learned_list', '{}')),
 			safeCall(zrpc.callModuleRead(MODULE_ID, 'sessions_list', '{}'))
 		]).then(function(arr) {
-			if (ctrl && (ctrl._destroyed || ctrl.section !== 'modules' || ctrl._grCfgSeq !== reqSeq || ctrl._activeModuleConfig !== MODULE_ID)) return;
+			if (ctrl && (ctrl._destroyed || ctrl.section !== 'modules' || ctrl._gbCfgSeq !== reqSeq || ctrl._activeModuleConfig !== MODULE_ID)) return;
 			var liveData = unwrapRead(arr[0]) || {};
 			var cfgResp = unwrapRead(arr[1]) || {};
 			var cfgData = asObject(cfgResp.config || cfgResp);
@@ -731,8 +731,8 @@ return baseclass.extend({
 				sessions: sessions
 			};
 			if (ctrl) {
-				ctrl._grData = bundle;
-				ctrl._grSessionsSig = sessionsSignature(sessions);
+				ctrl._gbData = bundle;
+				ctrl._gbSessionsSig = sessionsSignature(sessions);
 			}
 			self.paintConfigCard(ctrl, el, bundle);
 			try { el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
@@ -762,73 +762,73 @@ return baseclass.extend({
 			'<div class="card-head">' +
 				'<div style="min-width:0;flex:1;">' +
 					'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-						'<h2 class="card-title">' + esc(L('游戏雷达', 'Game Radar')) + '</h2>' +
-						'<span class="badge-pill' + (st.cls ? (' ' + st.cls) : '') + '" id="zora-gr-head-status">' + esc(st.text) + '</span>' +
-						'<span class="badge-pill mono tabular' + (activeCnt > 0 ? ' is-ok' : '') + '" id="zora-gr-head-flows">' + esc(L(activeCnt + ' 条对局流', activeCnt + ' active')) + '</span>' +
+						'<h2 class="card-title">' + esc(L('游戏加速', 'Game Boost')) + '</h2>' +
+						'<span class="badge-pill' + (st.cls ? (' ' + st.cls) : '') + '" id="zora-gb-head-status">' + esc(st.text) + '</span>' +
+						'<span class="badge-pill mono tabular' + (activeCnt > 0 ? ' is-ok' : '') + '" id="zora-gb-head-flows">' + esc(L(activeCnt + ' 条对局流', activeCnt + ' active')) + '</span>' +
 					'</div>' +
 					'<p class="zora-card-desc">' + esc(L('被动识别局域网游戏对局 UDP 流，单流精准加标 EF 直通 qosmate 1:11。', 'Detects LAN game match UDP flows and applies single-flow DSCP EF tagging into qosmate 1:11.')) + '</p>' +
 				'</div>' +
 				'<div class="zora-btn-row">' +
-					'<button type="button" class="btn-ghost is-sm" id="zora-gr-refresh">' + esc(L('刷新', 'Refresh')) + '</button>' +
+					'<button type="button" class="btn-ghost is-sm" id="zora-gb-refresh">' + esc(L('刷新', 'Refresh')) + '</button>' +
 					'<button type="button" class="btn-ghost is-sm" id="zora-ext-mod-set-close">' + esc(L('收起', 'Close')) + '</button>' +
 				'</div>' +
 			'</div>' +
 			'<div class="zora-set-stack" style="gap:16px;">' +
-				'<section class="zora-set-stack" style="gap:8px;" aria-label="' + esc(L('实时对局监测', 'Live Match Radar')) + '">' +
+				'<section class="zora-set-stack" style="gap:8px;" aria-label="' + esc(L('实时对局监测', 'Live Match Monitor')) + '">' +
 					'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
-						'<span class="zora-field-label" style="margin:0;">' + esc(L('实时对局监测', 'Live Match Radar')) + '</span>' +
+						'<span class="zora-field-label" style="margin:0;">' + esc(L('实时对局监测', 'Live Match Monitor')) + '</span>' +
 					'</div>' +
-					'<div class="zora-set-stack" id="zora-gr-live-panel" style="gap:8px;">' + renderLiveInnerHtml(live, cfg) + '</div>' +
+					'<div class="zora-set-stack" id="zora-gb-live-panel" style="gap:8px;">' + renderLiveInnerHtml(live, cfg) + '</div>' +
 				'</section>' +
 
 				'<section class="zora-set-stack" style="gap:10px;" aria-label="' + esc(L('规则与范围', 'Rules & Scope')) + '">' +
 					'<span class="zora-field-label" style="margin:0;">' + esc(L('规则与范围', 'Rules & Scope')) + '</span>' +
 					'<div class="switch-row">' +
 						'<div class="switch-info" style="min-width:0;flex:1;">' +
-							'<span class="switch-title">' + esc(L('启用监测', 'Enable Radar')) + '</span>' +
+							'<span class="switch-title">' + esc(L('启用监测', 'Enable Game Boost')) + '</span>' +
 							'<span class="switch-desc">' + esc(L('自动跟踪局域网游戏对局特征与历史记录', 'Automatically detect LAN game match flows and record history')) + '</span>' +
 						'</div>' +
-						'<button type="button" class="zora-switch" id="zora-gr-enabled" role="switch" aria-checked="' + String(enabled) + '"></button>' +
+						'<button type="button" class="zora-switch" id="zora-gb-enabled" role="switch" aria-checked="' + String(enabled) + '"></button>' +
 					'</div>' +
 					'<div class="switch-row">' +
 						'<div class="switch-info" style="min-width:0;flex:1;">' +
-							'<span class="switch-title">' + esc(L('精准单流 EF 加标（inet zora_game_radar → qosmate 1:11）', 'Single-Flow EF Tagging (inet zora_game_radar → qosmate 1:11)')) + '</span>' +
+							'<span class="switch-title">' + esc(L('精准单流 EF 加标（inet zora_game_boost → qosmate 1:11）', 'Single-Flow EF Tagging (inet zora_game_boost → qosmate 1:11)')) + '</span>' +
 							'<span class="switch-desc">' + esc(L('仅对命中的游戏对局五元组写入 DSCP EF，避免整机抢占队列', 'Tags only confirmed game tuples with DSCP EF without boosting bulk traffic')) + '</span>' +
 						'</div>' +
-						'<button type="button" class="zora-switch" id="zora-gr-autotag" role="switch" aria-checked="' + String(autoTagEf) + '"></button>' +
+						'<button type="button" class="zora-switch" id="zora-gb-autotag" role="switch" aria-checked="' + String(autoTagEf) + '"></button>' +
 					'</div>' +
 					'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;">' +
 						'<label class="zora-field">' +
 							'<span>' + esc(L('监听终端 IP（留空监测全部局域网设备，逗号分隔）', 'Monitored Client IPs (blank = all LAN devices, comma-separated)')) + '</span>' +
-							'<input type="text" class="zora-input mono" id="zora-gr-targets" value="' + esc(targetIps) + '" placeholder="192.168.1.10, 192.168.1.25">' +
+							'<input type="text" class="zora-input mono" id="zora-gb-targets" value="' + esc(targetIps) + '" placeholder="192.168.1.10, 192.168.1.25">' +
 						'</label>' +
 						'<label class="zora-field">' +
 							'<span>' + esc(L('WAN 出口接口（默认 auto 自动探测）', 'WAN Egress Interface (default: auto)')) + '</span>' +
-							'<input type="text" class="zora-input mono" id="zora-gr-wan" value="' + esc(wanIface) + '" placeholder="' + esc(wanPlaceholder) + '">' +
+							'<input type="text" class="zora-input mono" id="zora-gb-wan" value="' + esc(wanIface) + '" placeholder="' + esc(wanPlaceholder) + '">' +
 						'</label>' +
 					'</div>' +
 					'<div class="zora-btn-row">' +
-						'<button type="button" class="btn-tactile is-primary" id="zora-gr-save">' + esc(L('保存设置', 'Save Settings')) + '</button>' +
+						'<button type="button" class="btn-tactile is-primary" id="zora-gb-save">' + esc(L('保存设置', 'Save Settings')) + '</button>' +
 					'</div>' +
 				'</section>' +
 
 				'<section class="zora-set-stack" style="gap:8px;" aria-label="' + esc(L('已学习对局特征', 'Learned Game Servers')) + '">' +
 					'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
 						'<span class="zora-field-label" style="margin:0;">' + esc(L('已学习对局特征', 'Learned Game Servers')) + '</span>' +
-						'<span class="badge-pill is-xs mono tabular" id="zora-gr-learned-count">' + esc(String(learned.length)) + '</span>' +
+						'<span class="badge-pill is-xs mono tabular" id="zora-gb-learned-count">' + esc(String(learned.length)) + '</span>' +
 					'</div>' +
-					'<div class="zora-list-stack" id="zora-gr-learned-list">' + renderLearnedInnerHtml(learned) + '</div>' +
+					'<div class="zora-list-stack" id="zora-gb-learned-list">' + renderLearnedInnerHtml(learned) + '</div>' +
 				'</section>' +
 
 				'<section class="zora-set-stack" style="gap:8px;" aria-label="' + esc(L('最近对局记录', 'Recent Match History')) + '">' +
 					'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
 						'<div style="display:flex;align-items:center;gap:8px;">' +
 							'<span class="zora-field-label" style="margin:0;">' + esc(L('最近对局记录', 'Recent Match History')) + '</span>' +
-							'<span class="badge-pill is-xs mono tabular" id="zora-gr-sessions-count">' + esc(String(sessions.length)) + '</span>' +
+							'<span class="badge-pill is-xs mono tabular" id="zora-gb-sessions-count">' + esc(String(sessions.length)) + '</span>' +
 						'</div>' +
-						'<button type="button" class="btn-ghost is-sm is-danger-txt" id="zora-gr-clear-sessions"' + (sessions.length ? '' : ' disabled') + '>' + esc(L('清空记录', 'Clear History')) + '</button>' +
+						'<button type="button" class="btn-ghost is-sm is-danger-txt" id="zora-gb-clear-sessions"' + (sessions.length ? '' : ' disabled') + '>' + esc(L('清空记录', 'Clear History')) + '</button>' +
 					'</div>' +
-					'<div class="zora-list-stack" id="zora-gr-sessions-list">' + renderSessionsInnerHtml(sessions) + '</div>' +
+					'<div class="zora-list-stack" id="zora-gb-sessions-list">' + renderSessionsInnerHtml(sessions) + '</div>' +
 				'</section>' +
 			'</div>';
 
@@ -840,8 +840,8 @@ return baseclass.extend({
 			});
 			return sw;
 		};
-		var enSw = bindSwitch('zora-gr-enabled');
-		var efSw = bindSwitch('zora-gr-autotag');
+		var enSw = bindSwitch('zora-gb-enabled');
+		var efSw = bindSwitch('zora-gb-autotag');
 
 		var closeBtn = gEl('zora-ext-mod-set-close');
 		if (closeBtn) {
@@ -851,7 +851,7 @@ return baseclass.extend({
 			});
 		}
 
-		var refBtn = gEl('zora-gr-refresh');
+		var refBtn = gEl('zora-gb-refresh');
 		if (refBtn) {
 			refBtn.addEventListener('click', function() { self.openConfig(ctrl, el); });
 		}
@@ -873,10 +873,10 @@ return baseclass.extend({
 				if (!self._isDrawerOpen(ctrl, el)) return;
 				var parsed = unwrapRead(res) || {};
 				var items = asArray(parsed.items);
-				if (ctrl && ctrl._grData) ctrl._grData.learned = items;
-				var box = gEl('zora-gr-learned-list');
+				if (ctrl && ctrl._gbData) ctrl._gbData.learned = items;
+				var box = gEl('zora-gb-learned-list');
 				if (box) box.innerHTML = renderLearnedInnerHtml(items);
-				var cnt = gEl('zora-gr-learned-count');
+				var cnt = gEl('zora-gb-learned-count');
 				if (cnt) cnt.textContent = String(items.length);
 			});
 		};
@@ -886,16 +886,16 @@ return baseclass.extend({
 				if (!self._isDrawerOpen(ctrl, el)) return;
 				var lv = unwrapRead(res);
 				if (!lv) return;
-				if (ctrl && ctrl._grData) ctrl._grData.live = lv;
+				if (ctrl && ctrl._gbData) ctrl._gbData.live = lv;
 				self._patchLiveView(ctrl, el, lv);
 			});
 		};
 
-		var saveBtn = gEl('zora-gr-save');
+		var saveBtn = gEl('zora-gb-save');
 		if (saveBtn) {
 			saveBtn.addEventListener('click', function() {
-				var targetsEl = gEl('zora-gr-targets');
-				var wanEl = gEl('zora-gr-wan');
+				var targetsEl = gEl('zora-gb-targets');
+				var wanEl = gEl('zora-gb-wan');
 				var payload = {
 					enabled: enSw ? (enSw.getAttribute('aria-checked') === 'true') : true,
 					auto_tag_ef: efSw ? (efSw.getAttribute('aria-checked') === 'true') : true,
@@ -904,7 +904,7 @@ return baseclass.extend({
 				};
 				saveBtn.disabled = true;
 				callWrite('config_set', payload).then(function() {
-					toast(L('游戏雷达配置已保存', 'Game Radar settings saved'), 'ok');
+					toast(L('游戏加速配置已保存', 'Game Boost settings saved'), 'ok');
 					return Promise.all([
 						safeCall(zrpc.callModuleRead(MODULE_ID, 'config_get', '{}')),
 						safeCall(zrpc.callModuleRead(MODULE_ID, 'live', '{}'))
@@ -913,9 +913,9 @@ return baseclass.extend({
 						var cResp = unwrapRead(pair[0]) || {};
 						var nextCfg = asObject(cResp.config || cResp);
 						var nextLive = unwrapRead(pair[1]) || {};
-						if (ctrl && ctrl._grData) {
-							ctrl._grData.config = nextCfg;
-							ctrl._grData.live = nextLive;
+						if (ctrl && ctrl._gbData) {
+							ctrl._gbData.config = nextCfg;
+							ctrl._gbData.live = nextLive;
 						}
 						if (wanEl && nextCfg.resolved_wan_iface) wanEl.placeholder = 'auto (' + nextCfg.resolved_wan_iface + ')';
 						self._patchLiveView(ctrl, el, nextLive);
@@ -928,14 +928,14 @@ return baseclass.extend({
 			});
 		}
 
-		var learnedBox = gEl('zora-gr-learned-list');
+		var learnedBox = gEl('zora-gb-learned-list');
 		if (learnedBox) {
 			var saveLabelFor = function(targetId, triggerBtn) {
 				if (!targetId) return;
 				var inp = null;
-				var inputs = learnedBox.querySelectorAll('[data-gr-label-input]');
+				var inputs = learnedBox.querySelectorAll('[data-gb-label-input]');
 				for (var i = 0; i < inputs.length; i++) {
-					if (inputs[i].getAttribute('data-gr-label-input') === targetId) { inp = inputs[i]; break; }
+					if (inputs[i].getAttribute('data-gb-label-input') === targetId) { inp = inputs[i]; break; }
 				}
 				var labelVal = inp ? String(inp.value || '').trim() : '';
 				if (triggerBtn) triggerBtn.disabled = true;
@@ -952,15 +952,15 @@ return baseclass.extend({
 			learnedBox.addEventListener('click', function(ev) {
 				var t = ev.target;
 				if (!t || !t.closest) return;
-				var lblBtn = t.closest('[data-gr-label-save]');
+				var lblBtn = t.closest('[data-gb-label-save]');
 				if (lblBtn) {
-					saveLabelFor(lblBtn.getAttribute('data-gr-label-save'), lblBtn);
+					saveLabelFor(lblBtn.getAttribute('data-gb-label-save'), lblBtn);
 					return;
 				}
-				var exBtn = t.closest('[data-gr-exclude]');
+				var exBtn = t.closest('[data-gb-exclude]');
 				if (exBtn) {
-					var exId = exBtn.getAttribute('data-gr-exclude');
-					var wasExcluded = exBtn.getAttribute('data-gr-excluded') === '1';
+					var exId = exBtn.getAttribute('data-gb-exclude');
+					var wasExcluded = exBtn.getAttribute('data-gb-excluded') === '1';
 					exBtn.disabled = true;
 					callWrite('learned_exclude', { id: exId, excluded: !wasExcluded }).then(function() {
 						toast(wasExcluded ? L('已恢复该服务器特征', 'Server signature restored') : L('已排除该服务器特征', 'Server signature excluded'), 'ok');
@@ -972,9 +972,9 @@ return baseclass.extend({
 					});
 					return;
 				}
-				var delBtn = t.closest('[data-gr-del]');
+				var delBtn = t.closest('[data-gb-del]');
 				if (delBtn) {
-					var delId = delBtn.getAttribute('data-gr-del');
+					var delId = delBtn.getAttribute('data-gb-del');
 					zConfirm(
 						L('确认删除该已学习对局特征？', 'Delete this learned server signature?'),
 						{ title: L('删除特征', 'Delete Signature'), confirmText: L('删除', 'Delete'), danger: true }
@@ -995,14 +995,14 @@ return baseclass.extend({
 
 			learnedBox.addEventListener('keydown', function(ev) {
 				if (!ev || ev.key !== 'Enter') return;
-				var inp = ev.target && ev.target.closest ? ev.target.closest('[data-gr-label-input]') : null;
+				var inp = ev.target && ev.target.closest ? ev.target.closest('[data-gb-label-input]') : null;
 				if (!inp) return;
 				ev.preventDefault();
-				saveLabelFor(inp.getAttribute('data-gr-label-input'), null);
+				saveLabelFor(inp.getAttribute('data-gb-label-input'), null);
 			});
 		}
 
-		var clrBtn = gEl('zora-gr-clear-sessions');
+		var clrBtn = gEl('zora-gb-clear-sessions');
 		if (clrBtn) {
 			clrBtn.addEventListener('click', function() {
 				zConfirm(
@@ -1014,12 +1014,12 @@ return baseclass.extend({
 					return callWrite('sessions_clear', {}).then(function() {
 						toast(L('对局记录已清空', 'Match history cleared'), 'ok');
 						if (ctrl) {
-							ctrl._grSessionsSig = '0';
-							if (ctrl._grData) ctrl._grData.sessions = [];
+							ctrl._gbSessionsSig = '0';
+							if (ctrl._gbData) ctrl._gbData.sessions = [];
 						}
-						var sBox = gEl('zora-gr-sessions-list');
+						var sBox = gEl('zora-gb-sessions-list');
 						if (sBox) sBox.innerHTML = renderSessionsInnerHtml([]);
-						var sCnt = gEl('zora-gr-sessions-count');
+						var sCnt = gEl('zora-gb-sessions-count');
 						if (sCnt) sCnt.textContent = '0';
 					}).catch(function(err) {
 						clrBtn.disabled = false;

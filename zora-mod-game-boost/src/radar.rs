@@ -2741,7 +2741,7 @@ mod tests {
     #[test]
     fn geoip_resolves_active_sessions_learned_and_backfills_legacy_entries() {
         let dir = std::env::temp_dir().join(format!(
-            "zora-game-radar-geo-test-{}",
+            "zora-game-boost-geo-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2854,7 +2854,7 @@ mod tests {
     #[test]
     fn appid_matcher_parses_apps_and_app_ips_exact_cidr_unambiguous_and_ambiguous_slash24() {
         let dir = std::env::temp_dir().join(format!(
-            "zora-game-radar-appid-parse-{}",
+            "zora-game-boost-appid-parse-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2949,7 +2949,7 @@ mod tests {
     #[test]
     fn appid_matcher_reloads_on_file_change_with_15s_throttle() {
         let dir = std::env::temp_dir().join(format!(
-            "zora-game-radar-appid-reload-{}",
+            "zora-game-boost-appid-reload-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2990,7 +2990,7 @@ mod tests {
     #[test]
     fn radar_engine_auto_identifies_app_name_backfills_and_preserves_manual_label() {
         let dir = std::env::temp_dir().join(format!(
-            "zora-game-radar-appid-engine-{}",
+            "zora-game-boost-appid-engine-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

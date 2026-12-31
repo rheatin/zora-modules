@@ -1,13 +1,13 @@
-//! Standalone L2 UDS server for the `zora.game.radar` module.
+//! Standalone L2 UDS server for the `zora.game.boost` module.
 //!
 //! Usage:
-//!   zora-mod-game-radar [--socket <path>] [--data-dir <dir>]
+//!   zora-mod-game-boost [--socket <path>] [--data-dir <dir>]
 //!                       [--fixture-dir <dir>] [--manifest]
 //!
-//! Defaults target `/tmp/run/zora-modules/zora.game.radar.sock` and
-//! `/etc/zora/modules/zora.game.radar`. The socket directory is `0700`, the
+//! Defaults target `/tmp/run/zora-modules/zora.game.boost.sock` and
+//! `/etc/zora/modules/zora.game.boost/data`. The socket directory is `0700`, the
 //! socket is `0600`, Linux peers are verified via `SO_PEERCRED`, and `stop` /
-//! `SIGTERM` shut down the 2s conntrack radar and nft table cleanly in < 200ms.
+//! `SIGTERM` shut down the 2s conntrack detector and nft table cleanly in < 200ms.
 
 use std::fs;
 use std::io;
@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use zora_mod_game_radar::{
-    module_manifest, serve_connection_shared, GameRadarConfig, GameRadarModule, MODULE_ID,
+use zora_mod_game_boost::{
+    module_manifest, serve_connection_shared, GameBoostConfig, GameBoostModule, MODULE_ID,
 };
 use zora_module::{
     peer_credentials_supported, set_socket_timeouts, verify_peer_credentials, ModuleContext,
@@ -28,8 +28,8 @@ use zora_module::{
 };
 
 const MAX_CONNECTIONS: usize = 16;
-const DEFAULT_SOCKET: &str = "/tmp/run/zora-modules/zora.game.radar.sock";
-const DEFAULT_DATA_DIR: &str = "/etc/zora/modules/zora.game.radar";
+const DEFAULT_SOCKET: &str = "/tmp/run/zora-modules/zora.game.boost.sock";
+const DEFAULT_DATA_DIR: &str = "/etc/zora/modules/zora.game.boost/data";
 
 static SIGNAL_STOP: AtomicBool = AtomicBool::new(false);
 
@@ -52,7 +52,7 @@ fn install_signal_handlers() {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: zora-mod-game-radar [--socket <path>] [--data-dir <dir>] \
+        "usage: zora-mod-game-boost [--socket <path>] [--data-dir <dir>] \
          [--fixture-dir <dir>] [--manifest]"
     );
     std::process::exit(2);
@@ -185,11 +185,11 @@ fn main() {
     }
 
     let fixture_mode = fixture_dir.is_some();
-    let cfg = GameRadarConfig {
+    let cfg = GameBoostConfig {
         data_dir: data_dir.clone(),
         fixture_dir,
     };
-    let mut module = GameRadarModule::new(cfg);
+    let mut module = GameBoostModule::new(cfg);
     let ctx = ModuleContext::new(&data_dir, MODULE_ID);
     if let Err(e) = module.start(&ctx) {
         eprintln!("module start failed: {e}");
@@ -206,7 +206,7 @@ fn main() {
     let verify_creds = peer_credentials_supported();
 
     eprintln!(
-        "zora-mod-game-radar listening on {} (fixture_mode={})",
+        "zora-mod-game-boost listening on {} (fixture_mode={})",
         socket.display(),
         fixture_mode
     );

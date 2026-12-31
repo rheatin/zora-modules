@@ -1,4 +1,4 @@
-//! Surgical nftables `table inet zora_game_radar` controller.
+//! Surgical nftables `table inet zora_game_boost` controller.
 //!
 //! Runs at `postrouting priority mangle - 5` (-155), after `zora_tag` (-160
 //! untrusted DSCP wash) and before `qosmate` (-150 `ef -> 1:11` HFSC mapping).
@@ -13,10 +13,10 @@ use std::process::{Command, Stdio};
 
 use zora_module::ModuleError;
 
-pub const NFT_TABLE: &str = "zora_game_radar";
+pub const NFT_TABLE: &str = "zora_game_boost";
 pub const NFT_SET: &str = "active_flows";
 pub const NFT_CHAIN: &str = "post";
-pub const NFT_COMMENT: &str = "zora-game-radar:ef";
+pub const NFT_COMMENT: &str = "zora-game-boost:ef";
 pub const DEFAULT_WAN_IFACE: &str = "pppoe-wan";
 pub const FLOW_TIMEOUT_SECS: u64 = 90;
 pub const FLOW_REFRESH_MS: u64 = 30_000;
@@ -119,7 +119,7 @@ pub fn detect_wan_iface(configured: &str, fixture_dir: Option<&Path>) -> String 
     DEFAULT_WAN_IFACE.to_string()
 }
 
-/// Render an atomic, idempotent `nft -f -` script for `table inet zora_game_radar`.
+/// Render an atomic, idempotent `nft -f -` script for `table inet zora_game_boost`.
 pub fn render_table_script(wan_iface: &str) -> Result<String, ModuleError> {
     let iface = validate_wan_iface(wan_iface)?;
     Ok(format!(
@@ -155,7 +155,7 @@ pub fn render_elements_expr(flows: &[(Ipv4Addr, Ipv4Addr, u16)], with_timeout: b
     format!("{{ {} }}", parts.join(", "))
 }
 
-/// Parse `packets <N> bytes <M>` from `nft list chain inet zora_game_radar post`.
+/// Parse `packets <N> bytes <M>` from `nft list chain inet zora_game_boost post`.
 pub fn parse_chain_counters(output: &str) -> Option<(u64, u64)> {
     let extract = |line: &str| -> Option<(u64, u64)> {
         let mut iter = line.split_whitespace();
@@ -219,7 +219,7 @@ fn run_nft_stdin(args: &[&str], script: &str) -> Result<(), String> {
     }
 }
 
-/// Manages the lifecycle of `table inet zora_game_radar`.
+/// Manages the lifecycle of `table inet zora_game_boost`.
 #[derive(Debug)]
 pub struct NftController {
     dry_run: bool,
@@ -283,20 +283,20 @@ impl NftController {
         let script = match render_table_script(wan_iface) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("zora.game.radar: invalid nft script: {e}");
+                eprintln!("zora.game.boost: invalid nft script: {e}");
                 self.status = NftStatus::Unavailable;
                 return self.status;
             }
         };
         // Dry-run check first (`nft -c -f -`), then apply atomically (`nft -f -`).
         if let Err(e) = run_nft_stdin(&["-c", "-f", "-"], &script) {
-            eprintln!("zora.game.radar: nft dry-run failed ({e}); tagging unavailable");
+            eprintln!("zora.game.boost: nft dry-run failed ({e}); tagging unavailable");
             self.status = NftStatus::Unavailable;
             self.applied_wan_iface = None;
             return self.status;
         }
         if let Err(e) = run_nft_stdin(&["-f", "-"], &script) {
-            eprintln!("zora.game.radar: nft apply failed ({e}); tagging unavailable");
+            eprintln!("zora.game.boost: nft apply failed ({e}); tagging unavailable");
             self.status = NftStatus::Unavailable;
             self.applied_wan_iface = None;
             return self.status;
@@ -333,11 +333,11 @@ impl NftController {
                     self.applied_wan_iface = None;
                     self.status = NftStatus::Unavailable;
                 }
-                eprintln!("zora.game.radar: nft add element failed: {}", stderr.trim());
+                eprintln!("zora.game.boost: nft add element failed: {}", stderr.trim());
                 false
             }
             Err(e) => {
-                eprintln!("zora.game.radar: spawn nft add element failed: {e}");
+                eprintln!("zora.game.boost: spawn nft add element failed: {e}");
                 self.status = NftStatus::Unavailable;
                 false
             }
@@ -401,7 +401,7 @@ impl NftController {
         (self.ef_packets, self.ef_bytes)
     }
 
-    /// Delete `table inet zora_game_radar` cleanly when disabled or stopping.
+    /// Delete `table inet zora_game_boost` cleanly when disabled or stopping.
     pub fn teardown(&mut self) {
         self.applied_wan_iface = None;
         if !self.dry_run {
@@ -461,14 +461,14 @@ pppoe-wan\t00000000\t00000000\t0003\t0\t0\t5\t00000000\t0\t0\t0
     #[test]
     fn renders_exact_nft_table_script() {
         let script = render_table_script("pppoe-wan").unwrap();
-        assert!(script.contains("table inet zora_game_radar {"));
+        assert!(script.contains("table inet zora_game_boost {"));
         assert!(script.contains("type ipv4_addr . ipv4_addr . inet_service"));
         assert!(script.contains("flags timeout"));
         assert!(script.contains("timeout 90s"));
         assert!(script.contains("type filter hook postrouting priority mangle - 5; policy accept;"));
         assert!(script.contains("oifname != \"pppoe-wan\" return"));
         assert!(script.contains(
-            "meta l4proto udp ip saddr . ip daddr . udp dport @active_flows ip dscp set ef counter comment \"zora-game-radar:ef\""
+            "meta l4proto udp ip saddr . ip daddr . udp dport @active_flows ip dscp set ef counter comment \"zora-game-boost:ef\""
         ));
     }
 
@@ -493,11 +493,11 @@ pppoe-wan\t00000000\t00000000\t0003\t0\t0\t5\t00000000\t0\t0\t0
     #[test]
     fn parses_nft_list_chain_counters() {
         let sample = "\
-table inet zora_game_radar {
+table inet zora_game_boost {
 \tchain post {
 \t\ttype filter hook postrouting priority mangle - 5; policy accept;
 \t\toifname != \"pppoe-wan\" return
-\t\tmeta l4proto udp ip saddr . ip daddr . udp dport @active_flows ip dscp set ef counter packets 14820 bytes 1842910 comment \"zora-game-radar:ef\"
+\t\tmeta l4proto udp ip saddr . ip daddr . udp dport @active_flows ip dscp set ef counter packets 14820 bytes 1842910 comment \"zora-game-boost:ef\"
 \t}
 }
 ";
