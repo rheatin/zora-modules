@@ -539,7 +539,7 @@ return baseclass.extend({
 				'<span><i style="background:#A78BFA"></i>6GHz</span>' +
 				'<span><i style="background:#60A5FA"></i>5GHz</span>' +
 				'<span><i style="background:#34D399"></i>2.4GHz</span>' +
-				'<span class="zora-apf-legend-dash">' + esc(useGrouped ? (en ? 'Click band to expand · Drag / scroll' : '点击频段图内展开 · 拖动 / 滚轮缩放') : (en ? 'Drag / scroll to zoom · Width ∝ rate' : '拖动 / 滚轮缩放 · 线宽按速率缩放')) + '</span>' +
+				'<span class="zora-apf-legend-dash">' + esc(useGrouped ? (en ? 'Click band to focus · Drag / scroll' : '点击频段单段聚焦 · 拖动 / 滚轮缩放') : (en ? 'Drag / scroll to zoom · Width ∝ rate' : '拖动 / 滚轮缩放 · 线宽按速率缩放')) + '</span>' +
 				(fixtureMode ? ('<button type="button" class="btn-ghost is-xs is-bare zora-ap-demo-link" data-ap-goto-cfg="1">' + esc(en ? 'Demo · Setup →' : '演示 · 去配置 →') + '</button>') : '') +
 			'</div>';
 
@@ -737,9 +737,11 @@ return baseclass.extend({
 				var apId = node.getAttribute('data-ap-flow-ap') || '';
 				var band = node.getAttribute('data-ap-flow-band') || '';
 				if (!apId || !band) return;
-				if (!host._apsFlowExpanded) host._apsFlowExpanded = {};
 				var key = apId + '|' + band;
-				host._apsFlowExpanded[key] = !host._apsFlowExpanded[key];
+				var wasExp = !!(host._apsFlowExpanded && host._apsFlowExpanded[key]);
+				// Single-band focus mode keeps only one band expanded so labels stay readable after auto-fit.
+				host._apsFlowExpanded = {};
+				if (!wasExp) host._apsFlowExpanded[key] = true;
 				host._apsFlowForceFit = true;
 				self.renderCard(host);
 			};
