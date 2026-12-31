@@ -1,0 +1,9 @@
+ipv4     2 udp      17 179 src=192.168.1.105 dst=60.29.247.15 sport=54321 dport=50508 packets=440 bytes=38720 src=60.29.247.15 dst=112.64.10.20 sport=50508 dport=54321 packets=520 bytes=93600 [ASSURED] mark=0 zone=0 use=2
+ipv4     2 udp      17 179 src=192.168.1.105 dst=60.29.247.143 sport=54322 dport=50508 packets=60 bytes=4320 src=60.29.247.143 dst=112.64.10.20 sport=50508 dport=54322 packets=60 bytes=7200 [ASSURED] mark=0 zone=0 use=2
+ipv4     2 udp      17 179 src=192.168.1.105 dst=153.3.246.150 sport=61200 dport=40410 packets=360 bytes=34200 src=153.3.246.150 dst=112.64.10.20 sport=40410 dport=61200 packets=480 bytes=110400 [ASSURED] mark=0 zone=0 use=2
+ipv4     2 udp      17 179 src=192.168.1.105 dst=58.241.116.213 sport=51000 dport=44332 packets=300 bytes=19200 src=58.241.116.213 dst=112.64.10.20 sport=44332 dport=51000 packets=2400 bytes=3168000 [ASSURED] mark=0 zone=0 use=2
+ipv4     2 udp      17 179 src=192.168.1.105 dst=117.189.12.8 sport=51001 dport=13455 packets=600 bytes=768000 src=117.189.12.8 dst=112.64.10.20 sport=13455 dport=51001 packets=500 bytes=590000 [ASSURED] mark=0 zone=0 use=2
+ipv4     2 udp      17 29 src=192.168.1.105 dst=58.144.206.182 sport=51002 dport=5010 packets=20 bytes=1200 src=58.144.206.182 dst=112.64.10.20 sport=5010 dport=51002 packets=20 bytes=1280 [ASSURED] mark=0 zone=0 use=2
+ipv4     2 udp      17 29 src=192.168.1.105 dst=1.1.1.1 sport=51003 dport=443 packets=200 bytes=20000 src=1.1.1.1 dst=112.64.10.20 sport=443 dport=51003 packets=200 bytes=20000 [ASSURED] mark=0 zone=0 use=2
+ipv4     2 udp      17 29 src=192.168.1.105 dst=8.8.8.8 sport=51004 dport=53 packets=4 bytes=256 src=8.8.8.8 dst=112.64.10.20 sport=53 dport=51004 packets=4 bytes=512 [ASSURED] mark=0 zone=0 use=2
+ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.1.105 dst=1.1.1.1 sport=40000 dport=443 packets=100 bytes=50000 src=1.1.1.1 dst=112.64.10.20 sport=443 dport=40000 packets=200 bytes=200000 [ASSURED] mark=0 zone=0 use=2

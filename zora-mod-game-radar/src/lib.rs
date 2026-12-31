@@ -1,0 +1,1276 @@
+//! Zora L2 local hot-loadable mobile game UDP radar module (`zora.game.radar`).
+//!
+//! Read actions: `status`, `live`, `config_get`, `learned_list`, `sessions_list`.
+//! Write actions: `config_set`, `learned_label`, `learned_exclude`,
+//! `learned_delete`, `sessions_clear`.
+//!
+//! Transport is the `zora-module` L2 UDS wire protocol: 4-byte big-endian length
+//! plus UTF-8 JSON frames (`hello`, `status`, `read`, `write`, `stop`).
+//!
+//! State (`config.json`, `learned.json`, `sessions.json`) is persisted atomically
+//! inside one flat confined data directory (`ConfinedDir`).
+
+pub mod nft;
+pub mod radar;
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::net::Ipv4Addr;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Value};
+use zora_module::{
+    authorize_read, authorize_write, read_frame_opt, write_frame, ConfinedDir, ErrorCode,
+    ModuleContext, ModuleError, ModuleKind, ModuleManifest, WireRequest, WireResponse, ZoraModule,
+    L2_PROTOCOL_VERSION,
+};
+
+use crate::nft::{
+    detect_wan_iface, validate_config_wan_iface, NftController, COUNTER_POLL_MS, COUNTER_RPC_MIN_MS,
+};
+use crate::radar::{
+    parse_conntrack_udp, GameSession, LearnedServer, RadarConfig, RadarEngine, MAX_LEARNED,
+    MAX_SESSIONS,
+};
+
+pub const MODULE_ID: &str = "zora.game.radar";
+pub const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const MANIFEST_JSON: &str = include_str!("../manifest.json");
+
+const CONFIG_FILE: &str = "config.json";
+const CONFIG_TMP: &str = "config.json.tmp";
+const LEARNED_FILE: &str = "learned.json";
+const LEARNED_TMP: &str = "learned.json.tmp";
+const SESSIONS_FILE: &str = "sessions.json";
+const SESSIONS_TMP: &str = "sessions.json.tmp";
+
+pub const MAX_TARGET_IPS: usize = 32;
+pub const MAX_LABEL_CHARS: usize = 48;
+const MAX_CONFIG_BYTES: usize = 64 * 1024;
+const MAX_DATA_BYTES: usize = 1024 * 1024;
+
+const RADAR_TICK_MS: u64 = 2_000;
+const RADAR_SLEEP_SLICE_MS: u64 = 50;
+
+/// Parsed bundled manifest.
+pub fn module_manifest() -> ModuleManifest {
+    serde_json::from_str(MANIFEST_JSON).expect("bundled zora.game.radar manifest must be valid JSON")
+}
+
+/// Runtime options supplied by CLI or tests.
+#[derive(Debug, Clone)]
+pub struct GameRadarConfig {
+    /// Module root or `<root>/data` directory (normalized flat — never `data/data/`).
+    pub data_dir: PathBuf,
+    /// Optional fixture directory providing `nf_conntrack` and `route` files.
+    pub fixture_dir: Option<PathBuf>,
+}
+
+impl GameRadarConfig {
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            fixture_dir: None,
+        }
+    }
+
+    pub fn with_fixture_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.fixture_dir = Some(dir.into());
+        self
+    }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Normalize `--data-dir` so both `/etc/zora/modules/zora.game.radar` and
+/// `/etc/zora/modules/zora.game.radar/data` resolve to the same flat `.../data`
+/// directory with `0700` permissions and owner/non-symlink verification.
+pub fn resolve_storage_dir(input: &Path) -> Result<PathBuf, ModuleError> {
+    let uid = unsafe { libc::getuid() };
+    let ends_with_data = input.file_name() == Some(OsStr::new("data"));
+
+    let ensure_dir = |dir: &Path, recursive: bool| -> Result<PathBuf, ModuleError> {
+        let mut created = false;
+        match fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(ModuleError::eacces(format!(
+                        "module data directory {} must be a real directory",
+                        dir.display()
+                    )));
+                }
+                if meta.uid() != uid {
+                    return Err(ModuleError::eacces(format!(
+                        "module data directory {} must be owned by current uid",
+                        dir.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let mut builder = fs::DirBuilder::new();
+                builder.recursive(recursive).mode(0o700);
+                builder
+                    .create(dir)
+                    .map_err(|e| ModuleError::from_io("create module data dir", e))?;
+                created = true;
+            }
+            Err(e) => return Err(ModuleError::from_io("stat module data dir", e)),
+        }
+        let canon = fs::canonicalize(dir)
+            .map_err(|e| ModuleError::from_io("canonicalize module data dir", e))?;
+        if created {
+            let _ = fs::set_permissions(&canon, fs::Permissions::from_mode(0o700));
+        }
+        Ok(canon)
+    };
+
+    let storage = if ends_with_data {
+        ensure_dir(input, true)?
+    } else {
+        let root_canon = ensure_dir(input, true)?;
+        ensure_dir(&root_canon.join("data"), false)?
+    };
+    fs::set_permissions(&storage, fs::Permissions::from_mode(0o700))
+        .map_err(|e| ModuleError::from_io("chmod storage dir 0700", e))?;
+    Ok(storage)
+}
+
+fn read_json_confined<T: DeserializeOwned>(
+    confined: &ConfinedDir,
+    rel: &str,
+    max_bytes: usize,
+) -> Result<Option<T>, ModuleError> {
+    match confined.open_read(rel) {
+        Ok(file) => {
+            if let Ok(meta) = file.metadata() {
+                if meta.len() > max_bytes as u64 {
+                    return Err(ModuleError::einval(format!(
+                        "{rel} exceeds {max_bytes} byte cap"
+                    )));
+                }
+            }
+            let mut limited = file.take((max_bytes + 1) as u64);
+            let mut bytes = Vec::new();
+            limited
+                .read_to_end(&mut bytes)
+                .map_err(|e| ModuleError::from_io(&format!("read {rel}"), e))?;
+            if bytes.len() > max_bytes {
+                return Err(ModuleError::einval(format!(
+                    "{rel} exceeds {max_bytes} byte cap"
+                )));
+            }
+            let parsed = serde_json::from_slice(&bytes)
+                .map_err(|e| ModuleError::einval(format!("parse {rel}: {e}")))?;
+            Ok(Some(parsed))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ModuleError::from_io(&format!("open {rel}"), e)),
+    }
+}
+
+fn write_json_atomic<T: Serialize>(
+    confined: &ConfinedDir,
+    storage_dir: &Path,
+    rel: &str,
+    tmp_rel: &str,
+    value: &T,
+    max_bytes: usize,
+) -> Result<(), ModuleError> {
+    let payload = serde_json::to_vec_pretty(value)
+        .map_err(|e| ModuleError::eio(format!("serialize {rel}: {e}")))?;
+    if payload.len() > max_bytes {
+        return Err(ModuleError::einval(format!(
+            "{rel} exceeds {max_bytes} byte cap"
+        )));
+    }
+    let target_path = storage_dir.join(rel);
+    if let Ok(meta) = fs::symlink_metadata(&target_path) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(ModuleError::eacces(format!(
+                "{rel} must be a regular file (symlinks rejected)"
+            )));
+        }
+    }
+    let tmp_path = storage_dir.join(tmp_rel);
+    let mut file = confined
+        .open_write(tmp_rel)
+        .map_err(|e| ModuleError::from_io(&format!("open {tmp_rel}"), e))?;
+    file.write_all(&payload)
+        .map_err(|e| ModuleError::from_io(&format!("write {tmp_rel}"), e))?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|e| ModuleError::from_io(&format!("chmod {tmp_rel} 0600"), e))?;
+    file.sync_all()
+        .map_err(|e| ModuleError::from_io(&format!("sync {tmp_rel}"), e))?;
+    drop(file);
+    fs::rename(&tmp_path, &target_path)
+        .map_err(|e| ModuleError::from_io(&format!("activate {rel}"), e))?;
+    Ok(())
+}
+
+struct SharedState {
+    storage_dir: PathBuf,
+    confined: ConfinedDir,
+    config: RadarConfig,
+    resolved_wan_iface: String,
+    engine: RadarEngine,
+    requests: u64,
+}
+
+impl SharedState {
+    fn persist_config(&self) -> Result<(), ModuleError> {
+        write_json_atomic(
+            &self.confined,
+            &self.storage_dir,
+            CONFIG_FILE,
+            CONFIG_TMP,
+            &self.config,
+            MAX_CONFIG_BYTES,
+        )
+    }
+
+    fn persist_learned(&self) -> Result<(), ModuleError> {
+        write_json_atomic(
+            &self.confined,
+            &self.storage_dir,
+            LEARNED_FILE,
+            LEARNED_TMP,
+            &json!({ "items": self.engine.learned() }),
+            MAX_DATA_BYTES,
+        )
+    }
+
+    fn persist_sessions(&self) -> Result<(), ModuleError> {
+        write_json_atomic(
+            &self.confined,
+            &self.storage_dir,
+            SESSIONS_FILE,
+            SESSIONS_TMP,
+            &json!({ "items": self.engine.sessions() }),
+            MAX_DATA_BYTES,
+        )
+    }
+
+    fn config_json(&self) -> Value {
+        json!({
+            "enabled": self.config.enabled,
+            "auto_tag_ef": self.config.auto_tag_ef,
+            "wan_iface": self.config.wan_iface,
+            "resolved_wan_iface": self.resolved_wan_iface,
+            "target_ips": self.config.target_ips,
+        })
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ItemsWrapper<T> {
+    items: Vec<T>,
+}
+
+fn load_learned(confined: &ConfinedDir) -> Result<Vec<LearnedServer>, ModuleError> {
+    let Some(val) = read_json_confined::<Value>(confined, LEARNED_FILE, MAX_DATA_BYTES)? else {
+        return Ok(Vec::new());
+    };
+    let mut items: Vec<LearnedServer> = if val.is_array() {
+        serde_json::from_value(val)
+            .map_err(|e| ModuleError::einval(format!("invalid learned.json: {e}")))?
+    } else {
+        serde_json::from_value::<ItemsWrapper<LearnedServer>>(val)
+            .map(|w| w.items)
+            .map_err(|e| ModuleError::einval(format!("invalid learned.json: {e}")))?
+    };
+    if items.len() > MAX_LEARNED {
+        items.truncate(MAX_LEARNED);
+    }
+    Ok(items)
+}
+
+fn load_sessions(confined: &ConfinedDir) -> Result<Vec<GameSession>, ModuleError> {
+    let Some(val) = read_json_confined::<Value>(confined, SESSIONS_FILE, MAX_DATA_BYTES)? else {
+        return Ok(Vec::new());
+    };
+    let mut items: Vec<GameSession> = if val.is_array() {
+        serde_json::from_value(val)
+            .map_err(|e| ModuleError::einval(format!("invalid sessions.json: {e}")))?
+    } else {
+        serde_json::from_value::<ItemsWrapper<GameSession>>(val)
+            .map(|w| w.items)
+            .map_err(|e| ModuleError::einval(format!("invalid sessions.json: {e}")))?
+    };
+    if items.len() > MAX_SESSIONS {
+        items.truncate(MAX_SESSIONS);
+    }
+    Ok(items)
+}
+
+fn conntrack_path(fixture_dir: Option<&Path>) -> PathBuf {
+    match fixture_dir {
+        Some(dir) => dir.join("nf_conntrack"),
+        None => PathBuf::from("/proc/net/nf_conntrack"),
+    }
+}
+
+fn run_single_radar_tick(
+    state: &Arc<Mutex<SharedState>>,
+    nft: &Arc<Mutex<NftController>>,
+    fixture_dir: Option<&Path>,
+    epoch: Instant,
+) {
+    // Pure Rust file read — zero subprocess fork and no lock held during I/O.
+    let ct_path = conntrack_path(fixture_dir);
+    let ct_text = match fs::read_to_string(&ct_path) {
+        Ok(text) => text,
+        Err(_) => return,
+    };
+    let parsed = parse_conntrack_udp(&ct_text);
+    let now_mono_ms = epoch.elapsed().as_millis() as u64;
+    let now_unix = now_unix_secs();
+
+    let (flows_to_tag, want_nft, wan_iface, has_active) = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = guard.config.clone();
+        let outcome = guard
+            .engine
+            .process_snapshot(&parsed, &cfg, now_mono_ms, now_unix);
+        if outcome.sessions_dirty {
+            if let Err(e) = guard.persist_sessions() {
+                eprintln!("zora.game.radar: persist sessions failed: {e}");
+            }
+        }
+        if outcome.learned_dirty {
+            if let Err(e) = guard.persist_learned() {
+                eprintln!("zora.game.radar: persist learned failed: {e}");
+            }
+        }
+        (
+            outcome.flows_to_tag,
+            cfg.enabled && cfg.auto_tag_ef,
+            guard.resolved_wan_iface.clone(),
+            guard.engine.active_count() > 0,
+        )
+    };
+
+    if want_nft {
+        let tagged = {
+            let mut nft_guard = nft.lock().unwrap_or_else(|e| e.into_inner());
+            if !nft_guard.is_tagging_enabled() {
+                nft_guard.reconcile(true, true, &wan_iface);
+            }
+            let ok = if !flows_to_tag.is_empty() {
+                nft_guard.upsert_flows(&flows_to_tag)
+            } else {
+                false
+            };
+            if has_active {
+                nft_guard.refresh_counters(now_mono_ms, COUNTER_POLL_MS);
+            }
+            ok
+        };
+        if tagged && !flows_to_tag.is_empty() {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.engine.mark_flows_tagged(&flows_to_tag, now_mono_ms);
+        }
+    }
+}
+
+/// Live L2 module instance for `zora.game.radar`.
+pub struct GameRadarModule {
+    manifest: ModuleManifest,
+    runtime_cfg: GameRadarConfig,
+    epoch: Instant,
+    started: bool,
+    state: Option<Arc<Mutex<SharedState>>>,
+    nft: Arc<Mutex<NftController>>,
+    stop_flag: Arc<AtomicBool>,
+    radar_thread: Option<JoinHandle<()>>,
+}
+
+impl GameRadarModule {
+    pub fn new(runtime_cfg: GameRadarConfig) -> Self {
+        let nft = Arc::new(Mutex::new(NftController::new(
+            runtime_cfg.fixture_dir.clone(),
+        )));
+        Self {
+            manifest: module_manifest(),
+            runtime_cfg,
+            epoch: Instant::now(),
+            started: false,
+            state: None,
+            nft,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            radar_thread: None,
+        }
+    }
+
+    pub fn storage_dir(&self) -> Option<PathBuf> {
+        self.state.as_ref().map(|s| {
+            let guard = s.lock().unwrap_or_else(|e| e.into_inner());
+            guard.storage_dir.clone()
+        })
+    }
+
+    fn ensure_initialized(&mut self) -> Result<Arc<Mutex<SharedState>>, ModuleError> {
+        if let Some(state) = &self.state {
+            return Ok(Arc::clone(state));
+        }
+        let storage_dir = resolve_storage_dir(&self.runtime_cfg.data_dir)?;
+        let confined = ConfinedDir::open(&storage_dir)
+            .map_err(|e| ModuleError::from_io("open confined storage dir", e))?;
+        let mut config: RadarConfig =
+            read_json_confined(&confined, CONFIG_FILE, MAX_CONFIG_BYTES)?.unwrap_or_default();
+        config.wan_iface = validate_config_wan_iface(&config.wan_iface)?;
+        let learned = load_learned(&confined)?;
+        let sessions = load_sessions(&confined)?;
+        let resolved_wan_iface =
+            detect_wan_iface(&config.wan_iface, self.runtime_cfg.fixture_dir.as_deref());
+
+        let enabled = config.enabled;
+        let auto_tag_ef = config.auto_tag_ef;
+
+        let shared = Arc::new(Mutex::new(SharedState {
+            storage_dir,
+            confined,
+            config,
+            resolved_wan_iface: resolved_wan_iface.clone(),
+            engine: RadarEngine::new(learned, sessions),
+            requests: 0,
+        }));
+        {
+            let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
+            nft_guard.reconcile(enabled, auto_tag_ef, &resolved_wan_iface);
+        }
+        self.state = Some(Arc::clone(&shared));
+        Ok(shared)
+    }
+
+    fn spawn_radar_thread(&mut self, state: Arc<Mutex<SharedState>>) {
+        if self.radar_thread.is_some() {
+            return;
+        }
+        self.stop_flag.store(false, Ordering::SeqCst);
+        let stop_flag = Arc::clone(&self.stop_flag);
+        let nft = Arc::clone(&self.nft);
+        let fixture_dir = self.runtime_cfg.fixture_dir.clone();
+        let epoch = self.epoch;
+
+        let handle = thread::spawn(move || {
+            // Capture initial conntrack baseline immediately on startup.
+            run_single_radar_tick(&state, &nft, fixture_dir.as_deref(), epoch);
+            let slices = (RADAR_TICK_MS / RADAR_SLEEP_SLICE_MS).max(1);
+            while !stop_flag.load(Ordering::Acquire) {
+                for _ in 0..slices {
+                    if stop_flag.load(Ordering::Acquire) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(RADAR_SLEEP_SLICE_MS));
+                }
+                if stop_flag.load(Ordering::Acquire) {
+                    return;
+                }
+                run_single_radar_tick(&state, &nft, fixture_dir.as_deref(), epoch);
+            }
+        });
+        self.radar_thread = Some(handle);
+    }
+
+    fn stop_radar_thread(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.radar_thread.take() {
+            let _ = handle.join();
+        }
+    }
+
+    fn now_mono_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    fn read_action(&mut self, action: &str, _params: &Value) -> Result<Value, ModuleError> {
+        let state_arc = self.ensure_initialized()?;
+        let now_mono = self.now_mono_ms();
+
+        match action {
+            "status" => {
+                let (nft_status, ef_packets, ef_bytes) = {
+                    let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
+                    let (pkts, bytes) = nft_guard.refresh_counters(now_mono, COUNTER_RPC_MIN_MS);
+                    (nft_guard.status().as_str(), pkts, bytes)
+                };
+                let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                guard.requests = guard.requests.saturating_add(1);
+                Ok(json!({
+                    "ok": true,
+                    "module_id": MODULE_ID,
+                    "version": MODULE_VERSION,
+                    "enabled": guard.config.enabled,
+                    "auto_tag_ef": guard.config.auto_tag_ef,
+                    "wan_iface": guard.resolved_wan_iface,
+                    "nft_status": nft_status,
+                    "active_count": guard.engine.active_count(),
+                    "learned_count": guard.engine.learned().len(),
+                    "session_count": guard.engine.sessions().len(),
+                    "ef_packets": ef_packets,
+                    "ef_bytes": ef_bytes,
+                }))
+            }
+            "live" => {
+                let (nft_status, ef_packets, ef_bytes) = {
+                    let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
+                    let (pkts, bytes) = nft_guard.refresh_counters(now_mono, COUNTER_RPC_MIN_MS);
+                    (nft_guard.status().as_str(), pkts, bytes)
+                };
+                let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                guard.requests = guard.requests.saturating_add(1);
+                let active_flows = guard.engine.active_flow_views(now_mono);
+                let recent_sessions = guard.engine.recent_sessions(5);
+                Ok(json!({
+                    "ok": true,
+                    "ts": now_unix_secs(),
+                    "enabled": guard.config.enabled,
+                    "auto_tag_ef": guard.config.auto_tag_ef,
+                    "wan_iface": guard.resolved_wan_iface,
+                    "nft_status": nft_status,
+                    "ef_packets": ef_packets,
+                    "ef_bytes": ef_bytes,
+                    "active_flows": active_flows,
+                    "recent_sessions": recent_sessions,
+                }))
+            }
+            "config_get" => {
+                let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                guard.requests = guard.requests.saturating_add(1);
+                Ok(json!({
+                    "ok": true,
+                    "config": guard.config_json(),
+                }))
+            }
+            "learned_list" => {
+                let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                guard.requests = guard.requests.saturating_add(1);
+                Ok(json!({
+                    "ok": true,
+                    "items": guard.engine.learned_sorted(),
+                }))
+            }
+            "sessions_list" => {
+                let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                guard.requests = guard.requests.saturating_add(1);
+                Ok(json!({
+                    "ok": true,
+                    "items": guard.engine.sessions(),
+                }))
+            }
+            _ => Err(ModuleError::eacces(format!(
+                "unsupported read action '{action}'"
+            ))),
+        }
+    }
+
+    fn write_action(&mut self, action: &str, params: &Value) -> Result<Value, ModuleError> {
+        let state_arc = self.ensure_initialized()?;
+        match action {
+            "config_set" => self.write_config_set(&state_arc, params),
+            "learned_label" => self.write_learned_label(&state_arc, params),
+            "learned_exclude" => self.write_learned_exclude(&state_arc, params),
+            "learned_delete" => self.write_learned_delete(&state_arc, params),
+            "sessions_clear" => self.write_sessions_clear(&state_arc),
+            _ => Err(ModuleError::eacces(format!(
+                "unsupported write action '{action}'"
+            ))),
+        }
+    }
+
+    fn write_config_set(
+        &mut self,
+        state_arc: &Arc<Mutex<SharedState>>,
+        params: &Value,
+    ) -> Result<Value, ModuleError> {
+        let obj = params
+            .as_object()
+            .ok_or_else(|| ModuleError::einval("config_set params must be an object"))?;
+
+        let (enabled, auto_tag_ef, resolved_wan, active_tuples, cfg_json) = {
+            let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+            guard.requests = guard.requests.saturating_add(1);
+            let mut next = guard.config.clone();
+
+            if let Some(v) = obj.get("enabled") {
+                next.enabled = v
+                    .as_bool()
+                    .ok_or_else(|| ModuleError::einval("enabled must be boolean"))?;
+            }
+            if let Some(v) = obj.get("auto_tag_ef") {
+                next.auto_tag_ef = v
+                    .as_bool()
+                    .ok_or_else(|| ModuleError::einval("auto_tag_ef must be boolean"))?;
+            }
+            if let Some(v) = obj.get("wan_iface") {
+                let raw = v
+                    .as_str()
+                    .ok_or_else(|| ModuleError::einval("wan_iface must be a string"))?;
+                next.wan_iface = validate_config_wan_iface(raw)?;
+            }
+            if let Some(v) = obj.get("target_ips") {
+                let arr = v
+                    .as_array()
+                    .ok_or_else(|| ModuleError::einval("target_ips must be an array of IPv4"))?;
+                if arr.len() > MAX_TARGET_IPS {
+                    return Err(ModuleError::einval(format!(
+                        "too many target_ips (max {MAX_TARGET_IPS})"
+                    )));
+                }
+                let mut validated = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let raw = item
+                        .as_str()
+                        .map(str::trim)
+                        .ok_or_else(|| ModuleError::einval("target_ips entries must be strings"))?;
+                    let ip: Ipv4Addr = raw.parse().map_err(|_| {
+                        ModuleError::einval(format!("invalid IPv4 address '{raw}' in target_ips"))
+                    })?;
+                    let canonical = ip.to_string();
+                    if !validated.contains(&canonical) {
+                        validated.push(canonical);
+                    }
+                }
+                next.target_ips = validated;
+            }
+
+            let resolved =
+                detect_wan_iface(&next.wan_iface, self.runtime_cfg.fixture_dir.as_deref());
+            guard.config = next;
+            guard.resolved_wan_iface = resolved.clone();
+
+            if !guard.config.enabled {
+                guard.engine.clear_active_and_candidates();
+            } else if !guard.config.auto_tag_ef {
+                guard.engine.clear_ef_tagged();
+            }
+
+            guard.persist_config()?;
+            let tuples = if guard.config.enabled && guard.config.auto_tag_ef {
+                guard.engine.all_active_nft_tuples()
+            } else {
+                Vec::new()
+            };
+            (
+                guard.config.enabled,
+                guard.config.auto_tag_ef,
+                resolved,
+                tuples,
+                guard.config_json(),
+            )
+        };
+
+        let now_mono = self.now_mono_ms();
+        let (nft_status, tagged) = {
+            let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
+            let st = nft_guard.reconcile(enabled, auto_tag_ef, &resolved_wan);
+            let tagged = if enabled && auto_tag_ef && !active_tuples.is_empty() {
+                nft_guard.upsert_flows(&active_tuples)
+            } else {
+                false
+            };
+            (st.as_str(), tagged)
+        };
+
+        if tagged && !active_tuples.is_empty() {
+            let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+            guard.engine.mark_flows_tagged(&active_tuples, now_mono);
+        }
+
+        Ok(json!({
+            "ok": true,
+            "config": cfg_json,
+            "nft_status": nft_status,
+        }))
+    }
+
+    fn write_learned_label(
+        &mut self,
+        state_arc: &Arc<Mutex<SharedState>>,
+        params: &Value,
+    ) -> Result<Value, ModuleError> {
+        let obj = params
+            .as_object()
+            .ok_or_else(|| ModuleError::einval("learned_label params must be an object"))?;
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ModuleError::einval("learned_label requires 'id'"))?;
+        let raw_label = obj
+            .get("label")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ModuleError::einval("learned_label requires string 'label'"))?;
+        let label = raw_label.trim();
+        if label.chars().count() > MAX_LABEL_CHARS || label.chars().any(char::is_control) {
+            return Err(ModuleError::einval(format!(
+                "label must be <= {MAX_LABEL_CHARS} printable characters"
+            )));
+        }
+
+        let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+        guard.requests = guard.requests.saturating_add(1);
+        let item = guard
+            .engine
+            .set_learned_label(id, label.to_string())
+            .ok_or_else(|| ModuleError::enoent(format!("unknown learned entry '{id}'")))?;
+        guard.persist_learned()?;
+        Ok(json!({
+            "ok": true,
+            "item": item,
+        }))
+    }
+
+    fn write_learned_exclude(
+        &mut self,
+        state_arc: &Arc<Mutex<SharedState>>,
+        params: &Value,
+    ) -> Result<Value, ModuleError> {
+        let obj = params
+            .as_object()
+            .ok_or_else(|| ModuleError::einval("learned_exclude params must be an object"))?;
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ModuleError::einval("learned_exclude requires 'id'"))?;
+        let excluded = obj
+            .get("excluded")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| ModuleError::einval("learned_exclude requires boolean 'excluded'"))?;
+
+        let (item, removed_tuples) = {
+            let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+            guard.requests = guard.requests.saturating_add(1);
+            let res = guard
+                .engine
+                .set_learned_excluded(id, excluded)
+                .ok_or_else(|| ModuleError::enoent(format!("unknown learned entry '{id}'")))?;
+            guard.persist_learned()?;
+            res
+        };
+
+        if !removed_tuples.is_empty() {
+            let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
+            nft_guard.delete_flows(&removed_tuples);
+        }
+
+        Ok(json!({
+            "ok": true,
+            "item": item,
+            "removed_active": removed_tuples.len(),
+        }))
+    }
+
+    fn write_learned_delete(
+        &mut self,
+        state_arc: &Arc<Mutex<SharedState>>,
+        params: &Value,
+    ) -> Result<Value, ModuleError> {
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ModuleError::einval("learned_delete requires 'id'"))?;
+
+        let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+        guard.requests = guard.requests.saturating_add(1);
+        if !guard.engine.delete_learned(id) {
+            return Err(ModuleError::enoent(format!(
+                "unknown learned entry '{id}'"
+            )));
+        }
+        guard.persist_learned()?;
+        Ok(json!({
+            "ok": true,
+            "id": id,
+            "deleted": true,
+        }))
+    }
+
+    fn write_sessions_clear(
+        &mut self,
+        state_arc: &Arc<Mutex<SharedState>>,
+    ) -> Result<Value, ModuleError> {
+        let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+        guard.requests = guard.requests.saturating_add(1);
+        let cleared = guard.engine.clear_sessions();
+        guard.persist_sessions()?;
+        Ok(json!({
+            "ok": true,
+            "cleared": cleared,
+        }))
+    }
+
+    fn wire_status_details(&mut self) -> Value {
+        let init_err = self.ensure_initialized().err().map(|e| e.to_string());
+        let now_mono = self.now_mono_ms();
+        let (nft_status, ef_packets, ef_bytes) = {
+            let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
+            let (pkts, bytes) = nft_guard.refresh_counters(now_mono, COUNTER_RPC_MIN_MS);
+            (nft_guard.status().as_str(), pkts, bytes)
+        };
+        if let Some(state_arc) = &self.state {
+            let guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let mut v = json!({
+                "ok": init_err.is_none(),
+                "id": MODULE_ID,
+                "module_id": MODULE_ID,
+                "version": MODULE_VERSION,
+                "enabled": guard.config.enabled,
+                "auto_tag_ef": guard.config.auto_tag_ef,
+                "wan_iface": guard.resolved_wan_iface,
+                "nft_status": nft_status,
+                "active_count": guard.engine.active_count(),
+                "learned_count": guard.engine.learned().len(),
+                "session_count": guard.engine.sessions().len(),
+                "ef_packets": ef_packets,
+                "ef_bytes": ef_bytes,
+                "fixture_mode": self.runtime_cfg.fixture_dir.is_some(),
+                "requests": guard.requests,
+                "limits": self.manifest.limits,
+            });
+            if let Some(err) = init_err {
+                v["error"] = json!(err);
+            }
+            v
+        } else {
+            json!({
+                "ok": false,
+                "id": MODULE_ID,
+                "module_id": MODULE_ID,
+                "version": MODULE_VERSION,
+                "nft_status": nft_status,
+                "error": init_err,
+            })
+        }
+    }
+}
+
+impl Drop for GameRadarModule {
+    fn drop(&mut self) {
+        self.stop_radar_thread();
+    }
+}
+
+impl ZoraModule for GameRadarModule {
+    fn id(&self) -> &str {
+        MODULE_ID
+    }
+
+    fn manifest(&self) -> &ModuleManifest {
+        &self.manifest
+    }
+
+    fn start(&mut self, _ctx: &ModuleContext) -> Result<(), ModuleError> {
+        let state = self.ensure_initialized()?;
+        self.started = true;
+        self.spawn_radar_thread(state);
+        Ok(())
+    }
+
+    fn tick(&mut self, _ctx: &ModuleContext) -> Result<(), ModuleError> {
+        let state = self.ensure_initialized()?;
+        run_single_radar_tick(
+            &state,
+            &self.nft,
+            self.runtime_cfg.fixture_dir.as_deref(),
+            self.epoch,
+        );
+        Ok(())
+    }
+
+    fn read(
+        &mut self,
+        action: &str,
+        params: &Value,
+        _ctx: &ModuleContext,
+    ) -> Result<Value, ModuleError> {
+        self.read_action(action, params)
+    }
+
+    fn write(
+        &mut self,
+        action: &str,
+        params: &Value,
+        _ctx: &ModuleContext,
+    ) -> Result<Value, ModuleError> {
+        self.write_action(action, params)
+    }
+
+    fn stop(&mut self, _ctx: &ModuleContext) -> Result<(), ModuleError> {
+        self.started = false;
+        self.stop_radar_thread();
+        let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
+        nft_guard.teardown();
+        Ok(())
+    }
+}
+
+/// Dispatch one L2 wire request while enforcing manifest read/write ACLs.
+pub fn handle_request(module: &mut GameRadarModule, request: &WireRequest) -> WireResponse {
+    let manifest = module.manifest().clone();
+    match request {
+        WireRequest::Hello { protocol } => {
+            if *protocol != L2_PROTOCOL_VERSION {
+                return WireResponse::Error {
+                    code: ErrorCode::Einval.as_str().to_string(),
+                    message: format!(
+                        "unsupported protocol version {protocol} (expected {L2_PROTOCOL_VERSION})"
+                    ),
+                };
+            }
+            WireResponse::Hello {
+                protocol: L2_PROTOCOL_VERSION,
+                id: manifest.id,
+                version: manifest.version,
+                kind: ModuleKind::L2,
+                read_actions: manifest.read_actions,
+                write_actions: manifest.write_actions,
+            }
+        }
+        WireRequest::Status => {
+            let details = module.wire_status_details();
+            WireResponse::Status {
+                status: if module.started { "running" } else { "ready" }.to_string(),
+                details,
+            }
+        }
+        WireRequest::Read { action, params } => {
+            if let Err(err) = authorize_read(&manifest, action) {
+                return WireResponse::from_error(&err);
+            }
+            match module.read_action(action, params) {
+                Ok(data) => WireResponse::Read { data },
+                Err(err) => WireResponse::from_error(&err),
+            }
+        }
+        WireRequest::Write { action, params } => {
+            if let Err(err) = authorize_write(&manifest, action) {
+                return WireResponse::from_error(&err);
+            }
+            match module.write_action(action, params) {
+                Ok(data) => WireResponse::Write { data },
+                Err(err) => WireResponse::from_error(&err),
+            }
+        }
+        WireRequest::Stop => {
+            let ctx = ModuleContext::new("/nonexistent-module-data", MODULE_ID);
+            let _ = module.stop(&ctx);
+            WireResponse::Stop { ok: true }
+        }
+    }
+}
+
+/// Serve one connected L2 client until `stop` or clean EOF.
+pub fn serve_connection(
+    mut stream: UnixStream,
+    module: &mut GameRadarModule,
+) -> Result<(), ModuleError> {
+    loop {
+        let Some(request) = read_frame_opt::<_, WireRequest>(&mut stream)? else {
+            return Ok(());
+        };
+        let is_stop = matches!(request, WireRequest::Stop);
+        let response = handle_request(module, &request);
+        write_frame(&mut stream, &response)?;
+        if is_stop {
+            return Ok(());
+        }
+    }
+}
+
+/// Serve one connected L2 client sharing module state with other connections.
+pub fn serve_connection_shared(
+    mut stream: UnixStream,
+    module: Arc<Mutex<GameRadarModule>>,
+    shutdown: Arc<AtomicBool>,
+) -> Result<(), ModuleError> {
+    loop {
+        let Some(request) = read_frame_opt::<_, WireRequest>(&mut stream)? else {
+            return Ok(());
+        };
+        let is_stop = matches!(request, WireRequest::Stop);
+        let response = {
+            let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+            handle_request(&mut guard, &request)
+        };
+        write_frame(&mut stream, &response)?;
+        if is_stop {
+            shutdown.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use serde_json::json;
+    use zora_module::{validate_manifest, ModuleContext, ModuleKind, ModuleScope, ZoraModule};
+
+    use super::*;
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempRoot(PathBuf);
+    impl TempRoot {
+        fn new(tag: &str) -> Self {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "zora-game-radar-unit-{}-{tag}-{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp root");
+            Self(path)
+        }
+    }
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn manifest_validates_and_matches_spec() {
+        let manifest = module_manifest();
+        validate_manifest(&manifest).expect("manifest must validate");
+        assert_eq!(manifest.id, "zora.game.radar");
+        assert_eq!(manifest.version, "0.1.0");
+        assert_eq!(manifest.kind, ModuleKind::L2);
+        assert_eq!(manifest.scope, ModuleScope::Local);
+        assert_eq!(manifest.min_zorad_version.as_deref(), Some("4.4.0"));
+        assert_eq!(manifest.display_name.as_deref(), Some("Game Radar"));
+        assert_eq!(
+            manifest.read_actions,
+            vec!["status", "live", "config_get", "learned_list", "sessions_list"]
+        );
+        assert_eq!(
+            manifest.write_actions,
+            vec![
+                "config_set",
+                "learned_label",
+                "learned_exclude",
+                "learned_delete",
+                "sessions_clear"
+            ]
+        );
+        assert_eq!(manifest.allowed_paths, vec!["data"]);
+        assert_eq!(manifest.ui_entry.as_deref(), Some("ui/index.html"));
+        assert_eq!(manifest.limits.mem_mb, 32);
+        assert_eq!(manifest.limits.rpc_timeout_ms, 2000);
+        assert_eq!(manifest.limits.job_timeout_ms, 10000);
+    }
+
+    #[test]
+    fn data_dir_normalization_never_creates_nested_data_data() {
+        let td = TempRoot::new("datadir");
+        let root_arg = td.0.join("zora.game.radar");
+        let data_arg = root_arg.join("data");
+
+        let s1 = resolve_storage_dir(&root_arg).expect("resolve root");
+        let s2 = resolve_storage_dir(&data_arg).expect("resolve data");
+        assert_eq!(s1, s2);
+        assert_eq!(s1.file_name(), Some(OsStr::new("data")));
+        assert!(!s1.join("data").exists(), "must never create nested data/data/");
+    }
+
+    #[test]
+    fn confined_persistence_and_all_rpc_actions_work() {
+        let td = TempRoot::new("rpc");
+        let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let data_dir = td.0.join("zora.game.radar/data");
+
+        // Seed learned + sessions files via ConfinedDir before starting module.
+        let storage = resolve_storage_dir(&data_dir).unwrap();
+        let confined = ConfinedDir::open(&storage).unwrap();
+        write_json_atomic(
+            &confined,
+            &storage,
+            LEARNED_FILE,
+            LEARNED_TMP,
+            &json!({
+                "items": [{
+                    "id": "60-29-247-0_50508",
+                    "subnet": "60.29.247.0/24",
+                    "port_min": 50508,
+                    "port_max": 50508,
+                    "label": "",
+                    "excluded": false,
+                    "hits": 3,
+                    "first_seen": 1700000000,
+                    "last_seen": 1700000500,
+                    "sample_tx_avg": 88.0,
+                    "sample_rx_avg": 180.0
+                }]
+            }),
+            MAX_DATA_BYTES,
+        )
+        .unwrap();
+        write_json_atomic(
+            &confined,
+            &storage,
+            SESSIONS_FILE,
+            SESSIONS_TMP,
+            &json!({
+                "items": [{
+                    "id": "sess_1700000000_1",
+                    "src_ip": "192.168.1.105",
+                    "dst_ip": "60.29.247.15",
+                    "dst_subnet": "60.29.247.0/24",
+                    "dport": 50508,
+                    "label": "",
+                    "started_at": 1700000000,
+                    "ended_at": 1700000600,
+                    "duration_s": 600,
+                    "peak_tx_pps": 28.0,
+                    "peak_rx_pps": 32.0,
+                    "tx_avg": 88.0,
+                    "rx_avg": 180.0,
+                    "tx_packets": 12000,
+                    "rx_packets": 14000,
+                    "tx_bytes": 1056000,
+                    "rx_bytes": 2520000,
+                    "sibling_count": 1,
+                    "ef_tagged": true
+                }]
+            }),
+            MAX_DATA_BYTES,
+        )
+        .unwrap();
+
+        let cfg = GameRadarConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
+        let mut module = GameRadarModule::new(cfg);
+        let ctx = ModuleContext::new(&data_dir, MODULE_ID);
+        module.start(&ctx).expect("start");
+
+        // config_set persists 0600 config.json and validates target_ips
+        let bad_ip = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "config_set".into(),
+                params: json!({ "target_ips": ["not-an-ip"] }),
+            },
+        );
+        assert_eq!(bad_ip.error_code(), Some(ErrorCode::Einval));
+
+        let set_resp = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "config_set".into(),
+                params: json!({
+                    "enabled": true,
+                    "auto_tag_ef": true,
+                    "wan_iface": "auto",
+                    "target_ips": ["192.168.1.105", "192.168.1.105"]
+                }),
+            },
+        );
+        match set_resp {
+            WireResponse::Write { data } => {
+                assert_eq!(data["ok"], json!(true));
+                assert_eq!(data["nft_status"], json!("dry_run"));
+                assert_eq!(data["config"]["resolved_wan_iface"], json!("pppoe-wan"));
+                assert_eq!(data["config"]["target_ips"], json!(["192.168.1.105"]));
+            }
+            other => panic!("unexpected config_set response: {other:?}"),
+        }
+        let cfg_meta = fs::symlink_metadata(storage.join("config.json")).unwrap();
+        assert_eq!(cfg_meta.permissions().mode() & 0o777, 0o600);
+
+        // learned_label
+        let lbl = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "learned_label".into(),
+                params: json!({ "id": "60-29-247-0_50508", "label": "  Honor of Kings  " }),
+            },
+        );
+        match lbl {
+            WireResponse::Write { data } => {
+                assert_eq!(data["item"]["label"], json!("Honor of Kings"));
+            }
+            other => panic!("unexpected learned_label response: {other:?}"),
+        }
+
+        // learned_exclude
+        let excl = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "learned_exclude".into(),
+                params: json!({ "id": "60-29-247-0_50508", "excluded": true }),
+            },
+        );
+        match excl {
+            WireResponse::Write { data } => {
+                assert_eq!(data["item"]["excluded"], json!(true));
+            }
+            other => panic!("unexpected learned_exclude response: {other:?}"),
+        }
+
+        // learned_delete
+        let del = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "learned_delete".into(),
+                params: json!({ "id": "60-29-247-0_50508" }),
+            },
+        );
+        match del {
+            WireResponse::Write { data } => {
+                assert_eq!(data["deleted"], json!(true));
+            }
+            other => panic!("unexpected learned_delete response: {other:?}"),
+        }
+
+        // sessions_clear
+        let clr = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "sessions_clear".into(),
+                params: json!({}),
+            },
+        );
+        match clr {
+            WireResponse::Write { data } => {
+                assert_eq!(data["ok"], json!(true));
+                assert_eq!(data["cleared"], json!(1));
+            }
+            other => panic!("unexpected sessions_clear response: {other:?}"),
+        }
+
+        // ACL enforcement: write action over Read must fail with EACCES
+        let acl_err = handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "config_set".into(),
+                params: json!({}),
+            },
+        );
+        assert_eq!(acl_err.error_code(), Some(ErrorCode::Eacces));
+
+        module.stop(&ctx).expect("stop");
+    }
+}
