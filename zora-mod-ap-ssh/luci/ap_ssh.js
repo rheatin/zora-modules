@@ -8,6 +8,8 @@
 var esc = zrpc.esc, safeCall = zrpc.safeCall, toast = zrpc.toast;
 var MODULE_ID = 'zora.ap.ssh';
 var WIDGET_ID = 'aps';
+var SVG_ZOOM_MINUS = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" style="display:block;" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+var SVG_ZOOM_PLUS = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" style="display:block;" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
 var WIFI_GLYPH_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>';
 
 function L(zh, en) { return zi18n.isEn() ? en : zh; }
@@ -302,12 +304,14 @@ return baseclass.extend({
 		var rw = 112, rh = 58, rx = padX;
 		var aw = 148, ah = 60, ax = rx + rw + 54;
 		var bw = 166, bh = 50, bx = ax + aw + 68;
-		var cw = 188, ch = 44, cGap = 10, cxCol = bx + bw + 72;
-		var bGap = 18, apGap = 28;
+		var cw = 176, ch = 44, cGap = 9, cColGap = 14, cxCol = bx + bw + 56;
+		var bGap = 20, apGap = 28;
 		var paths = [], nodes = [];
 		var hasAnyExpanded = false;
+		var maxCols = 0;
 
-		// Pre-compute stacked vertical layout so expanded bands never overlap.
+		// Pre-compute stacked vertical layout using compact multi-column grids for expanded bands
+		// so wide Bento cards keep readable font sizes instead of shrinking tall single columns.
 		var curY = padY;
 		var apLayouts = aps.map(function(ap) {
 			var h = hById[ap.id] || {};
@@ -338,11 +342,17 @@ return baseclass.extend({
 					if (!grpStas.length) return;
 					var key = ap.id + '|' + bandName;
 					var isExp = !!expMap[key];
-					if (isExp) hasAnyExpanded = true;
-					var slotH = isExp ? Math.max(bh, grpStas.length * ch + Math.max(0, grpStas.length - 1) * cGap) : bh;
+					var cols = 1, rowsN = grpStas.length;
+					if (isExp) {
+						hasAnyExpanded = true;
+						cols = grpStas.length > 10 ? 3 : (grpStas.length > 4 ? 2 : 1);
+						if (cols > maxCols) maxCols = cols;
+						rowsN = Math.ceil(grpStas.length / cols);
+					}
+					var slotH = isExp ? Math.max(bh, rowsN * ch + Math.max(0, rowsN - 1) * cGap) : bh;
 					var slotTop = curY;
 					var bandCy = slotTop + slotH / 2;
-					items.push({ kind: 'band', key: key, band: bandName, isExp: isExp, stas: grpStas, slotTop: slotTop, slotH: slotH, cy: bandCy });
+					items.push({ kind: 'band', key: key, band: bandName, isExp: isExp, cols: cols, rowsN: rowsN, stas: grpStas, slotTop: slotTop, slotH: slotH, cy: bandCy });
 					curY += slotH + (bi < bNames.length - 1 ? bGap : 0);
 				});
 			} else {
@@ -361,7 +371,7 @@ return baseclass.extend({
 			return { ap: ap, h: h, online: online, apStas: apStas, apRads: apRads, radCount: radCount, cy: apCy, items: items };
 		});
 
-		var W = hasAnyExpanded ? (cxCol + cw + padX) : (bx + bw + padX);
+		var W = hasAnyExpanded ? (cxCol + maxCols * cw + Math.max(0, maxCols - 1) * cColGap + padX) : (bx + bw + padX);
 		var H = Math.max(220, curY - apGap + padY);
 		var routerCy = apLayouts.length ? ((apLayouts[0].cy + apLayouts[apLayouts.length - 1].cy) / 2) : (H / 2);
 		var ry = routerCy - rh / 2;
@@ -459,9 +469,52 @@ return baseclass.extend({
 						'</g>'
 					);
 					if (isExp) {
+						var cols = it.cols || 1, rowsN = it.rowsN || grpStas.length;
+						var colW = cw + cColGap;
+						var trunkX = bx + bw + 26;
+						// Clean bus trunk from band node into multi-column client grid.
+						if (cols > 1) {
+							paths.push('<path class="zora-apf-edge is-wifi is-bus" d="M' + (bx + bw) + ',' + it.cy + ' L' + trunkX + ',' + it.cy + '" stroke="' + col + '" stroke-width="2"/>');
+							var firstColTop = it.slotTop + ch / 2;
+							var lastColBot = it.slotTop + (rowsN - 1) * (ch + cGap) + ch / 2;
+							paths.push('<path class="zora-apf-edge is-wifi is-bus" d="M' + trunkX + ',' + firstColTop + ' L' + trunkX + ',' + lastColBot + '" stroke="' + col + '" stroke-width="1.4" stroke-opacity="0.45"/>');
+							for (var ri = 0; ri < rowsN; ri++) {
+								var ryRow = it.slotTop + ri * (ch + cGap) + ch / 2;
+								paths.push('<path class="zora-apf-edge is-wifi is-bus" d="M' + trunkX + ',' + ryRow + ' L' + cxCol + ',' + ryRow + '" stroke="' + col + '" stroke-width="1.2" stroke-opacity="0.35"/>');
+							}
+						}
 						grpStas.forEach(function(st, si) {
-							var sySta = it.slotTop + si * (ch + cGap);
-							drawClientNode(st, cxCol, sySta, bx + bw, it.cy, false);
+							var ci = Math.floor(si / rowsN), riIdx = si % rowsN;
+							var pxSta = cxCol + ci * colW;
+							var pySta = it.slotTop + riIdx * (ch + cGap);
+							if (cols === 1) {
+								drawClientNode(st, pxSta, pySta, bx + bw, it.cy, false);
+							} else {
+								// Draw horizontal link into each column slot without crossing text boxes.
+								var cli = lookupClient(ov, st.mac);
+								var nameTxt = trunc((cli && cli.name) ? cli.name : (st.mac || '—'), 18);
+								var gen = fmtMode(st.mode);
+								var rateTxt = st.txrate || (st.txrate_mbps ? (Math.round(st.txrate_mbps) + 'M') : '');
+								var sigTxt = (st.rssi != null && isFinite(Number(st.rssi))) ? (Math.round(Number(st.rssi)) + 'dBm') : (st.snr != null ? ('SNR ' + Math.round(Number(st.snr))) : '');
+								var subTxt = [gen, sigTxt, rateTxt].filter(Boolean).join(' · ');
+								var riInfo = signalInfo(st);
+								var dotCol = riInfo.level === 1 ? 'var(--danger)' : (riInfo.level === 2 ? 'var(--warn)' : col);
+								var clickAttrs = (cli && (cli.ip || cli.mac))
+									? (' data-ap-open-ip="' + esc(cli.ip || '') + '" data-ap-open-mac="' + esc(cli.mac || st.mac || '') + '" style="cursor:pointer;"')
+									: '';
+								if (ci > 0) {
+									var cyMid = pySta + ch / 2;
+									paths.push('<line x1="' + (pxSta - cColGap) + '" y1="' + cyMid + '" x2="' + pxSta + '" y2="' + cyMid + '" stroke="' + col + '" stroke-width="1.2" stroke-opacity="0.32"/>');
+								}
+								nodes.push(
+									'<g class="zora-apf-node is-sta' + (cli ? ' is-linked' : '') + '"' + clickAttrs + '>' +
+										'<rect x="' + pxSta + '" y="' + pySta + '" width="' + cw + '" height="' + ch + '" rx="10" stroke-opacity="0.5"/>' +
+										'<circle cx="' + (pxSta + 11) + '" cy="' + (pySta + 16) + '" r="2.8" fill="' + dotCol + '"/>' +
+										'<text x="' + (pxSta + 19) + '" y="' + (pySta + 20) + '" class="zora-apf-sta-name' + (cli && cli.name ? '' : ' mono') + '">' + esc(nameTxt) + '</text>' +
+										'<text x="' + (pxSta + 11) + '" y="' + (pySta + 35) + '" class="zora-apf-sub mono">' + esc(subTxt || '—') + '</text>' +
+									'</g>'
+								);
+							}
 						});
 					}
 				} else {
@@ -475,9 +528,9 @@ return baseclass.extend({
 
 		var zoomHud =
 			'<div class="zora-apf-hud" role="group" aria-label="' + esc(en ? 'Zoom controls' : '画布缩放') + '">' +
-				'<button type="button" class="zora-apf-hud-btn" data-ap-zoom="out" title="' + esc(en ? 'Zoom out' : '缩小') + '">−</button>' +
+				'<button type="button" class="zora-apf-hud-btn is-ico" data-ap-zoom="out" title="' + esc(en ? 'Zoom out' : '缩小') + '" aria-label="' + esc(en ? 'Zoom out' : '缩小') + '">' + SVG_ZOOM_MINUS + '</button>' +
 				'<span class="zora-apf-hud-pct mono tabular" data-ap-zoom-pct="1">100%</span>' +
-				'<button type="button" class="zora-apf-hud-btn" data-ap-zoom="in" title="' + esc(en ? 'Zoom in' : '放大') + '">+</button>' +
+				'<button type="button" class="zora-apf-hud-btn is-ico" data-ap-zoom="in" title="' + esc(en ? 'Zoom in' : '放大') + '" aria-label="' + esc(en ? 'Zoom in' : '放大') + '">' + SVG_ZOOM_PLUS + '</button>' +
 				'<button type="button" class="zora-apf-hud-btn is-fit" data-ap-zoom="fit" title="' + esc(en ? 'Fit view' : '适应画布') + '">' + esc(en ? 'Fit' : '适应') + '</button>' +
 			'</div>';
 
@@ -520,12 +573,12 @@ return baseclass.extend({
 			var sw = Math.max(200, rect.width || 560);
 			var sh = Math.max(180, rect.height || 300);
 			var s = Math.min(sw / bounds.w, sh / bounds.h, 1.35);
-			s = Math.max(0.32, s * 0.96);
+			s = Math.max(0.18, s * 0.94);
 			return { x: (sw - bounds.w * s) / 2, y: (sh - bounds.h * s) / 2, s: s };
 		};
 		var zoomAt = function(factor, cx, cy) {
 			var v = host._apsFlowView || computeFit();
-			var nextS = Math.max(0.32, Math.min(3.0, v.s * factor));
+			var nextS = Math.max(0.18, Math.min(3.0, v.s * factor));
 			var ratio = nextS / v.s;
 			host._apsFlowView = { x: cx - (cx - v.x) * ratio, y: cy - (cy - v.y) * ratio, s: nextS };
 			apply();
