@@ -4,6 +4,7 @@
 'require zora.i18n as zi18n';
 'require zora.dom as dom';
 'require zora.ui_controls as zui';
+'require zora.widgets as zwidgets';
 
 var esc = (dom && dom.esc) ? dom.esc : zrpc.esc;
 var safeCall = zrpc.safeCall;
@@ -94,6 +95,42 @@ function fmtPortRange(minP, maxP) {
 	return ':' + Math.round(lo) + '–' + Math.round(hi);
 }
 
+function renderGeoBadgeHtml(ccRaw, geoRaw) {
+	var cc = String(ccRaw || '').trim().toUpperCase();
+	var geo = String(geoRaw || '').trim();
+	if (!cc && !geo) return '';
+	var title = (cc && geo) ? (cc + ' · ' + geo) : (geo || cc);
+	if (cc && typeof zwidgets !== 'undefined' && zwidgets && typeof zwidgets.formatCountryHtml === 'function') {
+		var ccHtml = zwidgets.formatCountryHtml(cc);
+		if (ccHtml) {
+			return '<span class="badge-pill is-xs" title="' + esc(title) + '">' +
+				ccHtml + (geo ? ('<span style="margin-left:4px;">' + esc(geo) + '</span>') : '') +
+			'</span>';
+		}
+	}
+	var txt = (cc && geo) ? ('[' + cc + '] ' + geo) : (geo || ('[' + cc + ']'));
+	return '<span class="badge-pill is-xs" title="' + esc(title) + '">' + esc(txt) + '</span>';
+}
+
+function renderTagBadgesHtml(labelRaw, appRaw, fallbackRaw) {
+	var lbl = String(labelRaw || '').trim();
+	var app = String(appRaw || '').trim();
+	var fb = String(fallbackRaw || '').trim();
+	var appTip = L('Zora AppID 自动识别', 'Auto-identified by Zora AppID');
+	var html = '';
+	if (lbl) {
+		html += '<span class="badge-pill is-xs is-accent">' + esc(lbl) + '</span>';
+		if (app && app !== lbl) {
+			html += '<span class="badge-pill is-xs" title="' + esc(appTip) + '">' + esc(app) + '</span>';
+		}
+	} else if (app) {
+		html += '<span class="badge-pill is-xs is-accent" title="' + esc(appTip) + '">' + esc(app) + '</span>';
+	} else if (fb) {
+		html += '<span class="badge-pill is-xs">' + esc(fb) + '</span>';
+	}
+	return html;
+}
+
 function nftStatusMeta(live, cfg) {
 	var raw = String((live && live.nft_status) || '').trim().toLowerCase();
 	var enabled = live && typeof live.enabled === 'boolean' ? live.enabled : (cfg && typeof cfg.enabled === 'boolean' ? cfg.enabled : true);
@@ -150,7 +187,6 @@ function renderLiveInnerHtml(live, cfg) {
 			var srcIp = String(f.src_ip || '—');
 			var dstIp = String(f.dst_ip || '—');
 			var dport = f.dport != null ? String(f.dport) : '—';
-			var tagText = String(f.label || '').trim() || String(f.dst_subnet || '').trim();
 			var txPps = fmtNum(f.tx_pps, 1), rxPps = fmtNum(f.rx_pps, 1);
 			var txAvg = fmtNum(f.tx_avg, 0), rxAvg = fmtNum(f.rx_avg, 0);
 			var ratio = fmtNum(f.rx_tx_ratio, 2);
@@ -160,7 +196,8 @@ function renderLiveInnerHtml(live, cfg) {
 				'<div class="zora-compact-main" style="display:flex;flex-direction:column;gap:4px;min-width:0;flex:1;">' +
 					'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">' +
 						'<strong class="mono tabular" style="font-size:12.5px;overflow-wrap:anywhere;">' + esc(srcIp + ' → ' + dstIp + ':' + dport) + '</strong>' +
-						(tagText ? ('<span class="badge-pill is-xs">' + esc(tagText) + '</span>') : '') +
+						renderTagBadgesHtml(f.label, f.app_name, f.dst_subnet) +
+						renderGeoBadgeHtml(f.geo_cc, f.geo) +
 						(f.ef_tagged ? '<span class="badge-pill is-xs is-ok mono">EF</span>' : '') +
 						(f.is_sibling ? ('<span class="badge-pill is-xs is-accent">' + esc(L('备用通道', 'Sibling')) + '</span>') : '') +
 						(f.fast_path ? ('<span class="badge-pill is-xs is-ok">' + esc(L('秒命中', 'Fast-Path')) + '</span>') : '') +
@@ -190,14 +227,20 @@ function renderLearnedInnerHtml(items) {
 		var subnet = String(it.subnet || '—');
 		var ports = fmtPortRange(it.port_min, it.port_max);
 		var label = String(it.label || '');
+		var appName = String(it.app_name || '').trim();
 		var excluded = !!it.excluded;
 		var hits = Number(it.hits || 0);
 		var txAvg = fmtNum(it.sample_tx_avg, 0);
 		var rxAvg = fmtNum(it.sample_rx_avg, 0);
+		var placeholder = appName
+			? (L('自定义标签（AppID：', 'Custom label (AppID: ') + appName + L('）', ')'))
+			: L('备注游戏名称（如：王者荣耀）', 'Game label (e.g. Honor of Kings)');
 		return '<div class="zora-compact-row" style="flex-direction:column;align-items:stretch;gap:8px;' + (excluded ? 'opacity:0.72;' : '') + '">' +
 			'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0;">' +
 				'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">' +
 					'<strong class="mono tabular" style="font-size:12.5px;overflow-wrap:anywhere;">' + esc(subnet + ports) + '</strong>' +
+					renderTagBadgesHtml(it.label, it.app_name, '') +
+					renderGeoBadgeHtml(it.geo_cc, it.geo) +
 					'<span class="micro-pill mono tabular">' + esc(L(hits + ' 次命中', hits + ' hits')) + '</span>' +
 					'<span class="zora-muted-note mono tabular" style="font-size:11.5px;">' + esc('TX/RX ' + txAvg + '/' + rxAvg + ' B') + '</span>' +
 					(excluded ? ('<span class="badge-pill is-xs is-warn">' + esc(L('已排除', 'Excluded')) + '</span>') : '') +
@@ -208,7 +251,7 @@ function renderLearnedInnerHtml(items) {
 				'</div>' +
 			'</div>' +
 			'<div class="zora-inline-form">' +
-				'<input type="text" class="zora-input" data-gr-label-input="' + esc(id) + '" value="' + esc(label) + '" placeholder="' + esc(L('备注游戏名称（如：王者荣耀）', 'Game label (e.g. Honor of Kings)')) + '" style="min-width:120px;flex:1 1 140px;">' +
+				'<input type="text" class="zora-input" data-gr-label-input="' + esc(id) + '" value="' + esc(label) + '" placeholder="' + esc(placeholder) + '" style="min-width:120px;flex:1 1 140px;">' +
 				'<button type="button" class="micro-pill" data-gr-label-save="' + esc(id) + '" style="cursor:pointer;">' + esc(L('保存标签', 'Save Label')) + '</button>' +
 			'</div>' +
 		'</div>';
@@ -226,7 +269,6 @@ function renderSessionsInnerHtml(items) {
 		var srcIp = String(s.src_ip || '—');
 		var dstIp = String(s.dst_ip || '—');
 		var dport = s.dport != null ? String(s.dport) : '—';
-		var label = String(s.label || '').trim() || String(s.dst_subnet || '').trim();
 		var peakTx = fmtNum(s.peak_tx_pps, 0), peakRx = fmtNum(s.peak_rx_pps, 0);
 		var totalBytes = (Number(s.tx_bytes) || 0) + (Number(s.rx_bytes) || 0);
 		var siblings = Number(s.sibling_count || 0);
@@ -235,7 +277,8 @@ function renderSessionsInnerHtml(items) {
 				'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">' +
 					'<span class="mono tabular" style="font-size:12px;font-weight:600;">' + esc(when) + '</span>' +
 					'<span class="micro-pill mono tabular">' + esc(dur) + '</span>' +
-					(label ? ('<span class="badge-pill is-xs">' + esc(label) + '</span>') : '') +
+					renderTagBadgesHtml(s.label, s.app_name, s.dst_subnet) +
+					renderGeoBadgeHtml(s.geo_cc, s.geo) +
 					(s.ef_tagged ? '<span class="badge-pill is-xs is-ok mono">EF</span>' : '') +
 					(siblings > 0 ? ('<span class="badge-pill is-xs is-accent mono">+' + esc(String(siblings)) + '</span>') : '') +
 				'</div>' +
@@ -368,7 +411,6 @@ function renderCardFlowsHtml(flows, ov) {
 		var srcIp = String(f.src_ip || '—');
 		var dstIp = String(f.dst_ip || '—');
 		var dport = f.dport != null ? String(f.dport) : '—';
-		var tagText = String(f.label || '').trim() || String(f.dst_subnet || '').trim();
 		var txPps = fmtNum(f.tx_pps, 1), rxPps = fmtNum(f.rx_pps, 1);
 		var txAvg = fmtNum(f.tx_avg, 0), rxAvg = fmtNum(f.rx_avg, 0);
 		var dur = fmtDuration(f.duration_s);
@@ -380,7 +422,8 @@ function renderCardFlowsHtml(flows, ov) {
 		return '<div style="display:flex;flex-direction:column;gap:4px;padding:7px 10px;border-radius:11px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;">' +
 			'<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;font-size:12px;line-height:1.3;">' +
 				'<span class="mono tabular" style="min-width:0;overflow-wrap:anywhere;">' + srcHtml + '<span style="color:var(--ink-muted);"> → </span><strong style="font-weight:600;color:var(--ink-primary);">' + esc(dstIp + ':' + dport) + '</strong></span>' +
-				(tagText ? ('<span class="badge-pill is-xs">' + esc(tagText) + '</span>') : '') +
+				renderTagBadgesHtml(f.label, f.app_name, f.dst_subnet) +
+				renderGeoBadgeHtml(f.geo_cc, f.geo) +
 				(f.ef_tagged ? '<span class="badge-pill is-xs is-ok mono">EF</span>' : '') +
 				(f.fast_path ? ('<span class="badge-pill is-xs is-ok">' + esc(L('秒命中', 'Fast-Path')) + '</span>') : '') +
 				(f.is_sibling ? ('<span class="badge-pill is-xs is-accent">' + esc(L('备用', 'Sibling')) + '</span>') : '') +
@@ -432,16 +475,28 @@ function renderCardRecentHtml(d) {
 	return '<div style="display:flex;flex-direction:column;gap:5px;min-width:0;">' + list.map(function(s) {
 		var dstIp = String(s.dst_ip || '—');
 		var dport = s.dport != null ? String(s.dport) : '—';
-		var titleTxt = String(s.label || '').trim() || (dstIp + ':' + dport);
+		var lbl = String(s.label || '').trim();
+		var app = String(s.app_name || '').trim();
+		var titleTxt = lbl || (dstIp + ':' + dport);
+		var appTip = L('Zora AppID 自动识别', 'Auto-identified by Zora AppID');
+		var appBadgeHtml = lbl
+			? ((app && app !== lbl) ? ('<span class="badge-pill is-xs" title="' + esc(appTip) + '">' + esc(app) + '</span>') : '')
+			: (app ? ('<span class="badge-pill is-xs is-accent" title="' + esc(appTip) + '">' + esc(app) + '</span>') : '');
 		var dur = fmtDuration(s.duration_s);
 		var peakTx = Number(s.peak_tx_pps) || 0;
 		var peakRx = Number(s.peak_rx_pps) || 0;
 		var peakPps = fmtNum(Math.max(peakTx, peakRx), 0);
 		var totalBytes = (Number(s.tx_bytes) || 0) + (Number(s.rx_bytes) || 0);
-		var fullTip = String(s.src_ip || '—') + ' → ' + dstIp + ':' + dport + ' · ' + L('峰值 ', 'Peak ') + fmtNum(peakTx, 0) + '/' + fmtNum(peakRx, 0) + ' pps';
+		var geoTip = String(s.geo || '').trim();
+		var fullTip = String(s.src_ip || '—') + ' → ' + dstIp + ':' + dport +
+			(app ? (' [' + app + ']') : '') +
+			(geoTip ? (' (' + (s.geo_cc ? (String(s.geo_cc).trim() + ' · ') : '') + geoTip + ')') : '') +
+			' · ' + L('峰值 ', 'Peak ') + fmtNum(peakTx, 0) + '/' + fmtNum(peakRx, 0) + ' pps';
 		return '<div title="' + esc(fullTip) + '" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;border-radius:9px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;">' +
 			'<div style="display:flex;align-items:center;gap:5px;min-width:0;flex:1;">' +
 				'<span style="font-size:12px;font-weight:500;color:var(--ink-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;">' + esc(titleTxt) + '</span>' +
+				appBadgeHtml +
+				renderGeoBadgeHtml(s.geo_cc, s.geo) +
 				(s.ef_tagged ? '<span class="badge-pill is-xs is-ok mono">EF</span>' : '') +
 			'</div>' +
 			'<span class="zora-muted-note mono tabular" style="font-size:11px;white-space:nowrap;flex-shrink:0;">' + esc(dur + ' · ' + peakPps + 'pps · ' + fmtMb(totalBytes)) + '</span>' +

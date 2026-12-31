@@ -91,6 +91,59 @@
     return ':' + Math.round(lo) + '–' + Math.round(hi);
   }
 
+  function fmtGeoBadgeText(ccRaw, geoRaw) {
+    var cc = String(ccRaw || '').trim().toUpperCase();
+    var geo = String(geoRaw || '').trim();
+    if (!cc && !geo) return '';
+    if (cc && geo) return '[' + cc + '] ' + geo;
+    return geo || ('[' + cc + ']');
+  }
+
+  function makeTextWithGeoCell(primaryText, primaryCls, ccRaw, geoRaw, appRaw, hasManualLabel) {
+    var geoTxt = fmtGeoBadgeText(ccRaw, geoRaw);
+    var appTxt = String(appRaw || '').trim();
+    if (!geoTxt && !appTxt) {
+      return el('td', primaryCls || null, primaryText);
+    }
+    var td = el('td');
+    var wrap = el('div', 'gr-inline');
+    wrap.appendChild(el('span', primaryCls || null, primaryText));
+    if (appTxt) {
+      wrap.appendChild(el('span', hasManualLabel ? 'gr-pill' : 'gr-pill is-accent', appTxt));
+    }
+    if (geoTxt) {
+      wrap.appendChild(el('span', 'gr-pill', geoTxt));
+    }
+    td.appendChild(wrap);
+    return td;
+  }
+
+  function makeLabelAppGeoCell(labelRaw, appRaw, fallbackText, ccRaw, geoRaw) {
+    var lbl = String(labelRaw || '').trim();
+    var app = String(appRaw || '').trim();
+    var geoTxt = fmtGeoBadgeText(ccRaw, geoRaw);
+    if (!lbl && !app && !geoTxt) {
+      return el('td', null, fallbackText || '—');
+    }
+    var td = el('td');
+    var wrap = el('div', 'gr-inline');
+    if (lbl) {
+      wrap.appendChild(el('span', 'gr-pill is-accent', lbl));
+      if (app && app !== lbl) {
+        wrap.appendChild(el('span', 'gr-pill', app));
+      }
+    } else if (app) {
+      wrap.appendChild(el('span', 'gr-pill is-accent', app));
+    } else {
+      wrap.appendChild(el('span', null, fallbackText || '—'));
+    }
+    if (geoTxt) {
+      wrap.appendChild(el('span', 'gr-pill', geoTxt));
+    }
+    td.appendChild(wrap);
+    return td;
+  }
+
   function parseIps(raw) {
     var parts = String(raw || '').split(/[,\s;]+/);
     var out = [];
@@ -225,7 +278,7 @@
       var f = list[i];
       var tr = el('tr');
       tr.appendChild(el('td', 'mono', (f.src_ip || '—') + ' → ' + (f.dst_ip || '—') + ':' + (f.dport != null ? f.dport : '—')));
-      tr.appendChild(el('td', null, f.label || f.dst_subnet || '—'));
+      tr.appendChild(makeLabelAppGeoCell(f.label, f.app_name, f.dst_subnet || '—', f.geo_cc, f.geo));
       tr.appendChild(el('td', 'mono', fmtNum(f.tx_pps, 1) + ' / ' + fmtNum(f.rx_pps, 1)));
       tr.appendChild(el('td', 'mono', fmtNum(f.tx_avg, 0) + ' / ' + fmtNum(f.rx_avg, 0) + ' B'));
       tr.appendChild(el('td', 'mono', fmtNum(f.rx_tx_ratio, 2) + '×'));
@@ -267,7 +320,16 @@
     for (var i = 0; i < list.length; i++) {
       (function (item) {
         var tr = el('tr', item.excluded ? 'is-muted' : null);
-        tr.appendChild(el('td', 'mono', (item.subnet || '—') + fmtPorts(item.port_min, item.port_max)));
+        var hasManualLbl = !!String(item.label || '').trim();
+        var itemApp = String(item.app_name || '').trim();
+        tr.appendChild(makeTextWithGeoCell(
+          (item.subnet || '—') + fmtPorts(item.port_min, item.port_max),
+          'mono',
+          item.geo_cc,
+          item.geo,
+          (hasManualLbl && itemApp === String(item.label || '').trim()) ? '' : itemApp,
+          hasManualLbl
+        ));
         tr.appendChild(el('td', 'mono', String(Number(item.hits || 0))));
         tr.appendChild(el('td', 'mono', fmtNum(item.sample_tx_avg, 0) + ' / ' + fmtNum(item.sample_rx_avg, 0) + ' B'));
 
@@ -276,7 +338,7 @@
         var inp = el('input', 'gr-input gr-input-sm');
         inp.type = 'text';
         inp.value = item.label || '';
-        inp.placeholder = 'Game label';
+        inp.placeholder = itemApp ? ('AppID: ' + itemApp) : 'Game label';
         var saveLbl = el('button', 'gr-btn is-sm', 'Save');
         saveLbl.type = 'button';
         saveLbl.addEventListener('click', function () {
@@ -337,7 +399,7 @@
       tr.appendChild(el('td', 'mono', fmtTime(s.started_at || s.ended_at)));
       tr.appendChild(el('td', 'mono', fmtDuration(s.duration_s)));
       tr.appendChild(el('td', 'mono', (s.src_ip || '—') + ' → ' + (s.dst_ip || '—') + ':' + (s.dport != null ? s.dport : '—')));
-      tr.appendChild(el('td', null, s.label || s.dst_subnet || '—'));
+      tr.appendChild(makeLabelAppGeoCell(s.label, s.app_name, s.dst_subnet || '—', s.geo_cc, s.geo));
       tr.appendChild(el('td', 'mono', fmtNum(s.peak_tx_pps, 0) + ' / ' + fmtNum(s.peak_rx_pps, 0)));
       tr.appendChild(el('td', 'mono', fmtBytes((Number(s.tx_bytes) || 0) + (Number(s.rx_bytes) || 0))));
       var efTd = el('td');

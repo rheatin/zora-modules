@@ -28,6 +28,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
+use zora_geoip::{GeoIpConfig, GeoIpManager};
 use zora_module::{
     authorize_read, authorize_write, read_frame_opt, write_frame, ConfinedDir, ErrorCode,
     ModuleContext, ModuleError, ModuleKind, ModuleManifest, WireRequest, WireResponse, ZoraModule,
@@ -38,8 +39,8 @@ use crate::nft::{
     detect_wan_iface, validate_config_wan_iface, NftController, COUNTER_POLL_MS, COUNTER_RPC_MIN_MS,
 };
 use crate::radar::{
-    parse_conntrack_udp, GameSession, LearnedServer, RadarConfig, RadarEngine, MAX_LEARNED,
-    MAX_SESSIONS,
+    parse_conntrack_udp, AppIdMatcher, GameSession, LearnedServer, RadarConfig, RadarEngine,
+    MAX_LEARNED, MAX_SESSIONS,
 };
 
 pub const MODULE_ID: &str = "zora.game.radar";
@@ -276,6 +277,63 @@ fn fmt_port_range(min_p: u16, max_p: u16) -> String {
     }
 }
 
+fn build_geoip_manager(fixture_dir: Option<&Path>) -> Arc<GeoIpManager> {
+    match fixture_dir {
+        Some(dir) => Arc::new(GeoIpManager::new(GeoIpConfig {
+            cfg_file: dir.join("geoip.json"),
+            managed_dir: dir.join("ipdb"),
+            dl_status_file: dir.join("geoip-dl.json"),
+            v4_candidates: vec![
+                dir.join("ip2region_v4.xdb"),
+                dir.join("ipdb/ip2region_v4.xdb"),
+            ],
+            v6_candidates: vec![
+                dir.join("ip2region_v6.xdb"),
+                dir.join("ipdb/ip2region_v6.xdb"),
+            ],
+            overlay_path: dir.to_path_buf(),
+        })),
+        None => Arc::new(GeoIpManager::with_defaults()),
+    }
+}
+
+fn build_appid_matcher(fixture_dir: Option<&Path>) -> AppIdMatcher {
+    AppIdMatcher::for_fixture_dir(fixture_dir)
+}
+
+fn push_label_and_app_badges(badges: &mut Vec<Value>, label: &str, app_name: &str) {
+    let lbl = label.trim();
+    let app = app_name.trim();
+    if !lbl.is_empty() {
+        badges.push(json!({ "text": lbl, "tone": "accent" }));
+        if !app.is_empty() && app != lbl {
+            badges.push(json!({ "text": app, "tone": "muted" }));
+        }
+    } else if !app.is_empty() {
+        badges.push(json!({ "text": app, "tone": "accent" }));
+    }
+}
+
+fn geo_badge(geo_cc: &str, geo: &str) -> Option<Value> {
+    let cc = geo_cc.trim();
+    let region = geo.trim();
+    if cc.is_empty() && region.is_empty() {
+        return None;
+    }
+    let text = if !cc.is_empty() && !region.is_empty() {
+        format!("{cc} · {region}")
+    } else if !region.is_empty() {
+        region.to_string()
+    } else {
+        cc.to_string()
+    };
+    Some(json!({
+        "text": text,
+        "tone": "muted",
+        "geo_cc": cc,
+    }))
+}
+
 struct SharedState {
     storage_dir: PathBuf,
     confined: ConfinedDir,
@@ -426,9 +484,9 @@ impl SharedState {
                             "tone": "accent",
                         }));
                     }
-                    let lbl = f.label.trim();
-                    if !lbl.is_empty() {
-                        badges.push(json!({ "text": lbl, "tone": "muted" }));
+                    push_label_and_app_badges(&mut badges, &f.label, &f.app_name);
+                    if let Some(gb) = geo_badge(&f.geo_cc, &f.geo) {
+                        badges.push(gb);
                     }
                     json!({
                         "title": format!("{} → {}:{}", f.src_ip, f.dst_ip, f.dport),
@@ -436,6 +494,9 @@ impl SharedState {
                             "{:.1}/{:.1} pps · {:.0}/{:.0} B",
                             f.tx_pps, f.rx_pps, f.tx_avg, f.rx_avg
                         ),
+                        "app_name": f.app_name,
+                        "geo_cc": f.geo_cc,
+                        "geo": f.geo,
                         "badges": badges,
                         "inspect_ip": f.src_ip,
                     })
@@ -461,6 +522,7 @@ impl SharedState {
                 let peak_pps = s.peak_tx_pps.max(s.peak_rx_pps);
                 let total_bytes = s.tx_bytes.saturating_add(s.rx_bytes);
                 let mut badges = Vec::new();
+                push_label_and_app_badges(&mut badges, &s.label, &s.app_name);
                 if s.ef_tagged {
                     badges.push(json!({ "text": "EF", "tone": "ok" }));
                 }
@@ -470,6 +532,9 @@ impl SharedState {
                         "tone": "accent",
                     }));
                 }
+                if let Some(gb) = geo_badge(&s.geo_cc, &s.geo) {
+                    badges.push(gb);
+                }
                 json!({
                     "title": title,
                     "meta": format!(
@@ -478,6 +543,9 @@ impl SharedState {
                         peak_pps,
                         fmt_mb(total_bytes)
                     ),
+                    "app_name": s.app_name,
+                    "geo_cc": s.geo_cc,
+                    "geo": s.geo,
                     "badges": badges,
                     "inspect_ip": s.src_ip,
                 })
@@ -498,9 +566,9 @@ impl SharedState {
             .iter()
             .map(|it| {
                 let mut badges = Vec::new();
-                let lbl = it.label.trim();
-                if !lbl.is_empty() {
-                    badges.push(json!({ "text": lbl, "tone": "accent" }));
+                push_label_and_app_badges(&mut badges, &it.label, &it.app_name);
+                if let Some(gb) = geo_badge(&it.geo_cc, &it.geo) {
+                    badges.push(gb);
                 }
                 if it.excluded {
                     badges.push(json!({
@@ -529,6 +597,9 @@ impl SharedState {
                         "{}× · TX/RX {:.0}/{:.0} B",
                         it.hits, it.sample_tx_avg, it.sample_rx_avg
                     ),
+                    "app_name": it.app_name,
+                    "geo_cc": it.geo_cc,
+                    "geo": it.geo,
                     "badges": badges,
                     "actions": [
                         toggle_action,
@@ -549,11 +620,15 @@ impl SharedState {
             .map(|s| {
                 let total_bytes = s.tx_bytes.saturating_add(s.rx_bytes);
                 let mut badges = Vec::new();
-                let lbl = s.label.trim();
-                if !lbl.is_empty() {
-                    badges.push(json!({ "text": lbl, "tone": "muted" }));
-                } else if !s.dst_subnet.is_empty() {
+                push_label_and_app_badges(&mut badges, &s.label, &s.app_name);
+                if s.label.trim().is_empty()
+                    && s.app_name.trim().is_empty()
+                    && !s.dst_subnet.is_empty()
+                {
                     badges.push(json!({ "text": s.dst_subnet, "tone": "muted" }));
+                }
+                if let Some(gb) = geo_badge(&s.geo_cc, &s.geo) {
+                    badges.push(gb);
                 }
                 if s.ef_tagged {
                     badges.push(json!({ "text": "EF", "tone": "ok" }));
@@ -573,6 +648,9 @@ impl SharedState {
                         s.peak_rx_pps,
                         fmt_mb(total_bytes)
                     ),
+                    "app_name": s.app_name,
+                    "geo_cc": s.geo_cc,
+                    "geo": s.geo,
                     "badges": badges,
                     "inspect_ip": s.src_ip,
                 })
@@ -834,14 +912,36 @@ impl GameRadarModule {
         let enabled = config.enabled;
         let auto_tag_ef = config.auto_tag_ef;
 
-        let shared = Arc::new(Mutex::new(SharedState {
+        let geoip = build_geoip_manager(self.runtime_cfg.fixture_dir.as_deref());
+        let appid = build_appid_matcher(self.runtime_cfg.fixture_dir.as_deref());
+        let mut engine = RadarEngine::new(learned, sessions)
+            .with_geoip(geoip)
+            .with_appid(appid);
+        let (learned_geo, sessions_geo) = engine.backfill_geo();
+        let (learned_app, sessions_app) = engine.backfill_appid();
+        let learned_backfilled = learned_geo || learned_app;
+        let sessions_backfilled = sessions_geo || sessions_app;
+
+        let shared_inner = SharedState {
             storage_dir,
             confined,
             config,
             resolved_wan_iface: resolved_wan_iface.clone(),
-            engine: RadarEngine::new(learned, sessions),
+            engine,
             requests: 0,
-        }));
+        };
+        if learned_backfilled {
+            if let Err(e) = shared_inner.persist_learned() {
+                eprintln!("zora.game.radar: persist backfilled learned failed: {e}");
+            }
+        }
+        if sessions_backfilled {
+            if let Err(e) = shared_inner.persist_sessions() {
+                eprintln!("zora.game.radar: persist backfilled sessions failed: {e}");
+            }
+        }
+
+        let shared = Arc::new(Mutex::new(shared_inner));
         {
             let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
             nft_guard.reconcile(enabled, auto_tag_ef, &resolved_wan_iface);
@@ -927,6 +1027,8 @@ impl GameRadarModule {
                 };
                 let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.requests = guard.requests.saturating_add(1);
+                guard.engine.backfill_geo();
+                guard.engine.backfill_appid();
                 let active_flows = guard.engine.active_flow_views(now_mono);
                 let recent_sessions = guard.engine.recent_sessions(5);
                 Ok(json!({
@@ -953,6 +1055,8 @@ impl GameRadarModule {
             "learned_list" => {
                 let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.requests = guard.requests.saturating_add(1);
+                guard.engine.backfill_geo();
+                guard.engine.backfill_appid();
                 Ok(json!({
                     "ok": true,
                     "items": guard.engine.learned_sorted(),
@@ -961,6 +1065,8 @@ impl GameRadarModule {
             "sessions_list" => {
                 let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.requests = guard.requests.saturating_add(1);
+                guard.engine.backfill_geo();
+                guard.engine.backfill_appid();
                 Ok(json!({
                     "ok": true,
                     "items": guard.engine.sessions(),
@@ -974,6 +1080,8 @@ impl GameRadarModule {
                 };
                 let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.requests = guard.requests.saturating_add(1);
+                guard.engine.backfill_geo();
+                guard.engine.backfill_appid();
                 Ok(guard.action_ui_schema(now_mono, nft_status, ef_packets, ef_bytes))
             }
             _ => Err(ModuleError::eacces(format!(
@@ -1931,6 +2039,472 @@ mod tests {
             },
         );
         assert_eq!(write_ui.error_code(), Some(ErrorCode::Eacces));
+
+        module.stop(&ctx).expect("stop");
+    }
+
+    #[test]
+    fn ui_schema_and_rpcs_emit_geo_cc_geo_and_region_badges_without_xdb() {
+        let td = TempRoot::new("geo_ui_schema");
+        let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let data_dir = td.0.join("zora.game.radar/data");
+
+        let storage = resolve_storage_dir(&data_dir).unwrap();
+        let confined = ConfinedDir::open(&storage).unwrap();
+        write_json_atomic(
+            &confined,
+            &storage,
+            LEARNED_FILE,
+            LEARNED_TMP,
+            &json!({
+                "items": [{
+                    "id": "153-3-246-0_40410",
+                    "subnet": "153.3.246.0/24",
+                    "port_min": 40410,
+                    "port_max": 40410,
+                    "label": "Honor of Kings",
+                    "geo_cc": "CN",
+                    "geo": "江苏·南京 电信",
+                    "excluded": false,
+                    "hits": 3,
+                    "first_seen": 1700000000,
+                    "last_seen": 1700000500,
+                    "sample_tx_avg": 95.0,
+                    "sample_rx_avg": 230.0
+                }]
+            }),
+            MAX_DATA_BYTES,
+        )
+        .unwrap();
+        write_json_atomic(
+            &confined,
+            &storage,
+            SESSIONS_FILE,
+            SESSIONS_TMP,
+            &json!({
+                "items": [{
+                    "id": "sess_geo_1",
+                    "src_ip": "192.168.1.105",
+                    "dst_ip": "153.3.246.150",
+                    "dst_subnet": "153.3.246.0/24",
+                    "dport": 40410,
+                    "label": "Honor of Kings",
+                    "geo_cc": "CN",
+                    "geo": "江苏·南京 电信",
+                    "started_at": 1700000000,
+                    "ended_at": 1700000600,
+                    "duration_s": 600,
+                    "peak_tx_pps": 28.0,
+                    "peak_rx_pps": 32.0,
+                    "tx_avg": 95.0,
+                    "rx_avg": 230.0,
+                    "tx_packets": 12000,
+                    "rx_packets": 14000,
+                    "tx_bytes": 1140000,
+                    "rx_bytes": 3220000,
+                    "sibling_count": 0,
+                    "ef_tagged": true
+                }]
+            }),
+            MAX_DATA_BYTES,
+        )
+        .unwrap();
+
+        let cfg = GameRadarConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
+        let mut module = GameRadarModule::new(cfg);
+        let ctx = ModuleContext::new(&data_dir, MODULE_ID);
+        module.start(&ctx).expect("start");
+
+        // learned_list & sessions_list expose geo_cc and geo directly
+        let learned_resp = match handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "learned_list".into(),
+                params: json!({}),
+            },
+        ) {
+            WireResponse::Read { data } => data,
+            other => panic!("unexpected learned_list: {other:?}"),
+        };
+        assert_eq!(learned_resp["items"][0]["geo_cc"], json!("CN"));
+        assert_eq!(learned_resp["items"][0]["geo"], json!("江苏·南京 电信"));
+
+        let sessions_resp = match handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "sessions_list".into(),
+                params: json!({}),
+            },
+        ) {
+            WireResponse::Read { data } => data,
+            other => panic!("unexpected sessions_list: {other:?}"),
+        };
+        assert_eq!(sessions_resp["items"][0]["geo_cc"], json!("CN"));
+        assert_eq!(sessions_resp["items"][0]["geo"], json!("江苏·南京 电信"));
+
+        // ui_schema exposes geo_cc, geo, and crisp region badge with geo_cc on card & config lists
+        let ui = match handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "ui_schema".into(),
+                params: json!({}),
+            },
+        ) {
+            WireResponse::Read { data } => data,
+            other => panic!("unexpected ui_schema: {other:?}"),
+        };
+
+        let expected_badge = json!({
+            "text": "CN · 江苏·南京 电信",
+            "tone": "muted",
+            "geo_cc": "CN",
+        });
+
+        let recent_card = &ui["card"]["blocks"][1]["items"][0];
+        assert_eq!(recent_card["geo_cc"], json!("CN"));
+        assert_eq!(recent_card["geo"], json!("江苏·南京 电信"));
+        assert!(recent_card["badges"]
+            .as_array()
+            .unwrap()
+            .contains(&expected_badge));
+
+        let learned_item = &ui["config"]["sections"][0]["items"][0];
+        assert_eq!(learned_item["geo_cc"], json!("CN"));
+        assert_eq!(learned_item["geo"], json!("江苏·南京 电信"));
+        assert!(learned_item["badges"]
+            .as_array()
+            .unwrap()
+            .contains(&expected_badge));
+
+        let hist_item = &ui["config"]["sections"][1]["items"][0];
+        assert_eq!(hist_item["geo_cc"], json!("CN"));
+        assert_eq!(hist_item["geo"], json!("江苏·南京 电信"));
+        assert!(hist_item["badges"]
+            .as_array()
+            .unwrap()
+            .contains(&expected_badge));
+
+        // Active flow without .xdb degrades silently to empty geo_cc/geo and omits empty badge
+        {
+            let state_arc = module.ensure_initialized().unwrap();
+            let mut guard = state_arc.lock().unwrap();
+            guard.engine.clear_active_and_candidates();
+            let cfg_clone = guard.config.clone();
+            let f0 = parse_conntrack_udp(
+                "ipv4 2 udp 17 179 src=192.168.1.105 dst=153.3.246.150 sport=61200 dport=40410 \
+                 packets=50 bytes=4750 src=153.3.246.150 dst=112.64.10.20 sport=40410 dport=61200 \
+                 packets=60 bytes=13800 [ASSURED] mark=0 use=2",
+            );
+            let f1 = parse_conntrack_udp(
+                "ipv4 2 udp 17 179 src=192.168.1.105 dst=153.3.246.150 sport=61200 dport=40410 \
+                 packets=86 bytes=8170 src=153.3.246.150 dst=112.64.10.20 sport=40410 dport=61200 \
+                 packets=108 bytes=24840 [ASSURED] mark=0 use=2",
+            );
+            guard.engine.process_snapshot(&f0, &cfg_clone, 1000, 1700001000);
+            guard.engine.process_snapshot(&f1, &cfg_clone, 3000, 1700001002);
+            let live_ui = guard.action_ui_schema(3000, "active", 0, 0);
+            let af = &live_ui["card"]["blocks"][1]["items"][0];
+            assert_eq!(af["geo_cc"], json!(""));
+            assert_eq!(af["geo"], json!(""));
+            assert!(!af["badges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b.get("geo_cc").is_some()));
+        }
+
+        // geo_badge helper formats country-only, region-only, and full pairs cleanly
+        assert_eq!(geo_badge("", ""), None);
+        assert_eq!(
+            geo_badge("JP", "日本 东京"),
+            Some(json!({ "text": "JP · 日本 东京", "tone": "muted", "geo_cc": "JP" }))
+        );
+        assert_eq!(
+            geo_badge("", "江苏 电信"),
+            Some(json!({ "text": "江苏 电信", "tone": "muted", "geo_cc": "" }))
+        );
+        assert_eq!(
+            geo_badge("HK", ""),
+            Some(json!({ "text": "HK", "tone": "muted", "geo_cc": "HK" }))
+        );
+
+        module.stop(&ctx).expect("stop");
+    }
+
+    #[test]
+    fn appid_auto_identification_label_priority_and_ui_schema_badges() {
+        let td = TempRoot::new("appid_ui_schema");
+        let fixture_dir = td.0.join("fixtures");
+        fs::create_dir_all(&fixture_dir).unwrap();
+        // Copy baseline route + nf_conntrack + nft_counters fixtures if present, or write minimal ones.
+        fs::write(fixture_dir.join("nf_conntrack"), "").unwrap();
+        fs::write(
+            fixture_dir.join("route"),
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+             pppoe-wan\t00000000\t00000000\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
+        )
+        .unwrap();
+        fs::write(
+            fixture_dir.join("apps.json"),
+            r#"{
+                "apps": [
+                    { "name": "Steam", "sigs": [{ "ip": "153.3.246.0/24" }] }
+                ]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            fixture_dir.join("app_ips.json"),
+            r#"{
+                "王者荣耀": ["60.29.247.15", "60.29.247.88"]
+            }"#,
+        )
+        .unwrap();
+
+        let data_dir = td.0.join("zora.game.radar/data");
+        let storage = resolve_storage_dir(&data_dir).unwrap();
+        let confined = ConfinedDir::open(&storage).unwrap();
+
+        // Seed 2 learned servers & 2 sessions:
+        // 1) 60.29.247.0/24 -> manual label "王者五排" + auto app_name "王者荣耀" (differ -> label accent + app_name muted)
+        // 2) 153.3.246.0/24 -> empty label + auto app_name "Steam" (-> app_name accent)
+        write_json_atomic(
+            &confined,
+            &storage,
+            LEARNED_FILE,
+            LEARNED_TMP,
+            &json!({
+                "items": [
+                    {
+                        "id": "60-29-247-0_50508",
+                        "subnet": "60.29.247.0/24",
+                        "port_min": 50508,
+                        "port_max": 50508,
+                        "label": "王者五排",
+                        "excluded": false,
+                        "hits": 5,
+                        "first_seen": 1700000000,
+                        "last_seen": 1700000600,
+                        "sample_tx_avg": 88.0,
+                        "sample_rx_avg": 180.0
+                    },
+                    {
+                        "id": "153-3-246-0_40410",
+                        "subnet": "153.3.246.0/24",
+                        "port_min": 40410,
+                        "port_max": 40410,
+                        "label": "",
+                        "excluded": false,
+                        "hits": 2,
+                        "first_seen": 1700000100,
+                        "last_seen": 1700000500,
+                        "sample_tx_avg": 95.0,
+                        "sample_rx_avg": 230.0
+                    }
+                ]
+            }),
+            MAX_DATA_BYTES,
+        )
+        .unwrap();
+        write_json_atomic(
+            &confined,
+            &storage,
+            SESSIONS_FILE,
+            SESSIONS_TMP,
+            &json!({
+                "items": [
+                    {
+                        "id": "sess_hok",
+                        "src_ip": "192.168.1.105",
+                        "dst_ip": "60.29.247.15",
+                        "dst_subnet": "60.29.247.0/24",
+                        "dport": 50508,
+                        "label": "王者五排",
+                        "started_at": 1700000000,
+                        "ended_at": 1700000600,
+                        "duration_s": 600,
+                        "peak_tx_pps": 28.0,
+                        "peak_rx_pps": 32.0,
+                        "tx_avg": 88.0,
+                        "rx_avg": 180.0,
+                        "tx_packets": 12000,
+                        "rx_packets": 14000,
+                        "tx_bytes": 1056000,
+                        "rx_bytes": 2520000,
+                        "sibling_count": 0,
+                        "ef_tagged": true
+                    },
+                    {
+                        "id": "sess_steam",
+                        "src_ip": "192.168.1.105",
+                        "dst_ip": "153.3.246.150",
+                        "dst_subnet": "153.3.246.0/24",
+                        "dport": 40410,
+                        "label": "",
+                        "started_at": 1700000100,
+                        "ended_at": 1700000500,
+                        "duration_s": 400,
+                        "peak_tx_pps": 20.0,
+                        "peak_rx_pps": 25.0,
+                        "tx_avg": 95.0,
+                        "rx_avg": 230.0,
+                        "tx_packets": 8000,
+                        "rx_packets": 9000,
+                        "tx_bytes": 760000,
+                        "rx_bytes": 2070000,
+                        "sibling_count": 0,
+                        "ef_tagged": true
+                    }
+                ]
+            }),
+            MAX_DATA_BYTES,
+        )
+        .unwrap();
+
+        let cfg = GameRadarConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
+        let mut module = GameRadarModule::new(cfg);
+        let ctx = ModuleContext::new(&data_dir, MODULE_ID);
+        module.start(&ctx).expect("start");
+
+        // learned_list & sessions_list expose backfilled app_name and preserve manual label
+        let learned_resp = match handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "learned_list".into(),
+                params: json!({}),
+            },
+        ) {
+            WireResponse::Read { data } => data,
+            other => panic!("unexpected learned_list: {other:?}"),
+        };
+        assert_eq!(learned_resp["items"][0]["label"], json!("王者五排"));
+        assert_eq!(learned_resp["items"][0]["app_name"], json!("王者荣耀"));
+        assert_eq!(learned_resp["items"][1]["label"], json!(""));
+        assert_eq!(learned_resp["items"][1]["app_name"], json!("Steam"));
+
+        let sessions_resp = match handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "sessions_list".into(),
+                params: json!({}),
+            },
+        ) {
+            WireResponse::Read { data } => data,
+            other => panic!("unexpected sessions_list: {other:?}"),
+        };
+        assert_eq!(sessions_resp["items"][0]["label"], json!("王者五排"));
+        assert_eq!(sessions_resp["items"][0]["app_name"], json!("王者荣耀"));
+        assert_eq!(sessions_resp["items"][1]["label"], json!(""));
+        assert_eq!(sessions_resp["items"][1]["app_name"], json!("Steam"));
+
+        // Promote both active flows and inspect live + ui_schema v1 badges across all 4 lists
+        {
+            let state_arc = module.ensure_initialized().unwrap();
+            let mut guard = state_arc.lock().unwrap();
+            guard.engine.clear_active_and_candidates();
+            let cfg_clone = guard.config.clone();
+            let ct0 = parse_conntrack_udp(
+                "ipv4 2 udp 17 179 src=192.168.1.105 dst=60.29.247.15 sport=54321 dport=50508 \
+                 packets=100 bytes=8800 src=60.29.247.15 dst=112.64.10.20 sport=50508 dport=54321 \
+                 packets=120 bytes=21600 [ASSURED] mark=0 use=2\n\
+                 ipv4 2 udp 17 179 src=192.168.1.105 dst=153.3.246.150 sport=61200 dport=40410 \
+                 packets=50 bytes=4750 src=153.3.246.150 dst=112.64.10.20 sport=40410 dport=61200 \
+                 packets=60 bytes=13800 [ASSURED] mark=0 use=2",
+            );
+            let ct1 = parse_conntrack_udp(
+                "ipv4 2 udp 17 179 src=192.168.1.105 dst=60.29.247.15 sport=54321 dport=50508 \
+                 packets=144 bytes=12672 src=60.29.247.15 dst=112.64.10.20 sport=50508 dport=54321 \
+                 packets=172 bytes=30960 [ASSURED] mark=0 use=2\n\
+                 ipv4 2 udp 17 179 src=192.168.1.105 dst=153.3.246.150 sport=61200 dport=40410 \
+                 packets=86 bytes=8170 src=153.3.246.150 dst=112.64.10.20 sport=40410 dport=61200 \
+                 packets=108 bytes=24840 [ASSURED] mark=0 use=2",
+            );
+            guard.engine.process_snapshot(&ct0, &cfg_clone, 1000, 1700001000);
+            guard.engine.process_snapshot(&ct1, &cfg_clone, 3000, 1700001002);
+
+            let views = guard.engine.active_flow_views(3000);
+            assert_eq!(views.len(), 2);
+            let steam_v = views.iter().find(|v| v.dst_ip == "153.3.246.150").unwrap();
+            assert_eq!(steam_v.label, "");
+            assert_eq!(steam_v.app_name, "Steam");
+            let hok_v = views.iter().find(|v| v.dst_ip == "60.29.247.15").unwrap();
+            assert_eq!(hok_v.label, "王者五排");
+            assert_eq!(hok_v.app_name, "王者荣耀");
+
+            let ui = guard.action_ui_schema(3000, "active", 100, 10000);
+
+            // 1. card.blocks[1] = Active Match Flows
+            let active_items = ui["card"]["blocks"][1]["items"].as_array().unwrap();
+            let active_steam = active_items.iter().find(|i| i["app_name"] == json!("Steam")).unwrap();
+            assert!(active_steam["badges"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "text": "Steam", "tone": "accent" })));
+            let active_hok = active_items.iter().find(|i| i["app_name"] == json!("王者荣耀")).unwrap();
+            let active_hok_badges = active_hok["badges"].as_array().unwrap();
+            assert!(active_hok_badges.contains(&json!({ "text": "王者五排", "tone": "accent" })));
+            assert!(active_hok_badges.contains(&json!({ "text": "王者荣耀", "tone": "muted" })));
+
+            // 2. card.blocks[2] = Recent Matches
+            let recent_items = ui["card"]["blocks"][2]["items"].as_array().unwrap();
+            assert_eq!(recent_items[0]["title"], json!("王者五排"));
+            assert_eq!(recent_items[0]["app_name"], json!("王者荣耀"));
+            assert!(recent_items[0]["badges"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "text": "王者五排", "tone": "accent" })));
+            assert!(recent_items[0]["badges"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "text": "王者荣耀", "tone": "muted" })));
+            assert_eq!(recent_items[1]["app_name"], json!("Steam"));
+            assert!(recent_items[1]["badges"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "text": "Steam", "tone": "accent" })));
+
+            // 3. config.sections[0] = Learned Game Servers
+            let learned_ui = ui["config"]["sections"][0]["items"].as_array().unwrap();
+            assert_eq!(learned_ui[0]["app_name"], json!("王者荣耀"));
+            assert!(learned_ui[0]["badges"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "text": "王者五排", "tone": "accent" })));
+            assert!(learned_ui[0]["badges"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "text": "王者荣耀", "tone": "muted" })));
+            assert_eq!(learned_ui[1]["app_name"], json!("Steam"));
+            assert!(learned_ui[1]["badges"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "text": "Steam", "tone": "accent" })));
+
+            // 4. config.sections[1] = Recent Matches
+            let hist_ui = ui["config"]["sections"][1]["items"].as_array().unwrap();
+            assert_eq!(hist_ui[0]["app_name"], json!("王者荣耀"));
+            assert!(hist_ui[0]["badges"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "text": "王者五排", "tone": "accent" })));
+            assert!(hist_ui[0]["badges"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "text": "王者荣耀", "tone": "muted" })));
+            assert_eq!(hist_ui[1]["app_name"], json!("Steam"));
+            assert!(hist_ui[1]["badges"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "text": "Steam", "tone": "accent" })));
+        }
+
+        // Verify equal label == app_name emits only one accent badge (no duplicate secondary).
+        let mut dedup_badges = Vec::new();
+        push_label_and_app_badges(&mut dedup_badges, "王者荣耀", "王者荣耀");
+        assert_eq!(
+            dedup_badges,
+            vec![json!({ "text": "王者荣耀", "tone": "accent" })]
+        );
 
         module.stop(&ctx).expect("stop");
     }
