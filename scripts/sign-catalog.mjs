@@ -8,6 +8,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -164,6 +165,28 @@ export function catalogSigningBytes(index) {
       pushBytes(chunks, 'size_bytes', String(art.size_bytes));
       pushBytes(chunks, 'artifact_sig', art.signature || '');
     }
+    // Mirror zora_module::CatalogIndex::signing_bytes: only append version
+    // fields when `versions` is non-empty so v1 catalogs remain byte-identical.
+    if (Array.isArray(m.versions) && m.versions.length > 0) {
+      pushBytes(chunks, 'version_count', String(m.versions.length));
+      for (const v of m.versions) {
+        pushBytes(chunks, 'hist_version', v.version);
+        pushBytes(chunks, 'hist_min_zorad_version', v.min_zorad_version || '');
+        pushBytes(chunks, 'hist_changelog', v.changelog || '');
+        const vArts = v.artifacts || {};
+        const vArches = Object.keys(vArts).sort(cmpUtf8);
+        pushBytes(chunks, 'hist_artifact_count', String(vArches.length));
+        for (const arch of vArches) {
+          const art = vArts[arch];
+          pushBytes(chunks, 'hist_arch', arch);
+          pushBytes(chunks, 'hist_url', art.url);
+          pushBytes(chunks, 'hist_archive_sha256', String(art.archive_sha256 || '').toLowerCase());
+          pushBytes(chunks, 'hist_package_sha256', String(art.package_sha256 || '').toLowerCase());
+          pushBytes(chunks, 'hist_size_bytes', String(art.size_bytes));
+          pushBytes(chunks, 'hist_artifact_sig', art.signature || '');
+        }
+      }
+    }
   }
   return Buffer.concat(chunks);
 }
@@ -287,58 +310,255 @@ function cmdPreparePkg(opts) {
   }
 }
 
-function cmdBuildIndex(opts) {
-  const outPath = opts.out;
-  const manifestPath = opts.manifest;
-  const baseUrl = String(opts['base-url'] || '').replace(/\/+$/, '');
-  const artifactSpecs = asArray(opts.artifact);
-  if (!outPath || !manifestPath || !baseUrl || artifactSpecs.length === 0) {
-    throw new Error(
-      'usage: sign-catalog.mjs build-index --out <index.json> --manifest <manifest.json> --base-url <https://...> --artifact <arch>=<tarball>:<manifest-or-dir>'
-    );
+function sortObjectKeys(obj) {
+  const out = {};
+  for (const k of Object.keys(obj).sort(cmpUtf8)) {
+    out[k] = obj[k];
   }
-  if (!baseUrl.startsWith('https://')) {
-    throw new Error(`--base-url must start with https:// (got ${baseUrl})`);
+  return out;
+}
+
+function buildArtifactRecord(tarball, mfOrDir, baseUrl) {
+  if (!baseUrl || !baseUrl.startsWith('https://')) {
+    throw new Error(`--base-url must start with https:// (got ${baseUrl || ''})`);
   }
-  const baseManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const artifacts = {};
-  for (const spec of artifactSpecs) {
-    const eq = spec.indexOf('=');
-    if (eq <= 0) throw new Error(`invalid --artifact spec: ${spec}`);
-    const arch = spec.slice(0, eq);
-    const rest = spec.slice(eq + 1);
-    const sep = rest.indexOf(':');
-    if (sep <= 0) throw new Error(`invalid --artifact spec (missing :<manifest>): ${spec}`);
-    const tarball = rest.slice(0, sep);
-    const mfOrDir = rest.slice(sep + 1);
-    const artManifestPath = fs.statSync(mfOrDir).isDirectory()
-      ? path.join(mfOrDir, 'manifest.json')
-      : mfOrDir;
-    const artManifest = JSON.parse(fs.readFileSync(artManifestPath, 'utf8'));
-    const stat = fs.statSync(tarball);
-    if (stat.size <= 0) throw new Error(`empty tarball: ${tarball}`);
-    const filename = path.basename(tarball);
-    artifacts[arch] = {
+  const artManifestPath = fs.statSync(mfOrDir).isDirectory()
+    ? path.join(mfOrDir, 'manifest.json')
+    : mfOrDir;
+  const artManifest = JSON.parse(fs.readFileSync(artManifestPath, 'utf8'));
+  const stat = fs.statSync(tarball);
+  if (stat.size <= 0) throw new Error(`empty tarball: ${tarball}`);
+  const filename = path.basename(tarball);
+  return {
+    moduleId: artManifest.id || null,
+    record: {
       url: `${baseUrl}/${filename}`,
       archive_sha256: sha256FileHex(tarball),
       package_sha256: String(artManifest.sha256).toLowerCase(),
       size_bytes: stat.size,
       signature: artManifest.signature || null,
-    };
+    },
+  };
+}
+
+function parseTarballManifestPair(raw, label) {
+  const sep = raw.indexOf(':');
+  if (sep <= 0) throw new Error(`invalid ${label} spec (missing :<manifest>): ${raw}`);
+  return { tarball: raw.slice(0, sep), mfOrDir: raw.slice(sep + 1) };
+}
+
+function parseArtifactSpec(spec) {
+  const eq = spec.indexOf('=');
+  if (eq <= 0) throw new Error(`invalid --artifact spec: ${spec}`);
+  const lhs = spec.slice(0, eq);
+  const rest = spec.slice(eq + 1);
+  let targetModuleId = null;
+  let arch = lhs;
+  const colon = lhs.indexOf(':');
+  if (colon > 0) {
+    targetModuleId = lhs.slice(0, colon);
+    arch = lhs.slice(colon + 1);
+  }
+  if (!arch) throw new Error(`invalid --artifact spec (missing arch): ${spec}`);
+  const { tarball, mfOrDir } = parseTarballManifestPair(rest, '--artifact');
+  return { targetModuleId, arch, tarball, mfOrDir };
+}
+
+function normalizeCatalogModule(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.id) {
+    throw new Error('catalog module entry missing id');
+  }
+  const artifacts = sortObjectKeys(raw.artifacts || {});
+  if (Object.keys(artifacts).length === 0) {
+    throw new Error(`catalog module '${raw.id}' has no artifacts`);
   }
   // Keep keys strictly aligned with zora_module::CatalogModule (deny_unknown_fields).
-  const modEntry = {
-    id: baseManifest.id,
-    name: baseManifest.display_name || baseManifest.id,
-    description: baseManifest.description || '',
-    version: baseManifest.version,
-    kind: baseManifest.kind,
-    scope: baseManifest.scope || 'local',
-    min_zorad_version: baseManifest.min_zorad_version || null,
-    homepage: typeof opts.homepage === 'string' && opts.homepage ? opts.homepage : null,
-    changelog: typeof opts.changelog === 'string' && opts.changelog ? opts.changelog : null,
+  const entry = {
+    id: raw.id,
+    name: raw.name || raw.display_name || raw.id,
+    description: raw.description || '',
+    version: raw.version,
+    kind: raw.kind,
+    scope: raw.scope || 'local',
+    min_zorad_version: raw.min_zorad_version || null,
+    homepage: typeof raw.homepage === 'string' && raw.homepage ? raw.homepage : null,
+    changelog: typeof raw.changelog === 'string' && raw.changelog ? raw.changelog : null,
     artifacts,
   };
+  if (Array.isArray(raw.versions) && raw.versions.length > 0) {
+    entry.versions = raw.versions;
+  }
+  return entry;
+}
+
+function loadModuleEntryFile(filePath, defaultBaseUrl, defaultHomepage, defaultChangelog) {
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  // Descriptor form: { manifest, base_url?, homepage?, changelog?, artifacts }
+  if (typeof raw.manifest === 'string' && raw.manifest) {
+    const baseManifest = JSON.parse(fs.readFileSync(raw.manifest, 'utf8'));
+    const entryBaseUrl = String(raw.base_url || defaultBaseUrl || '').replace(/\/+$/, '');
+    const artifacts = {};
+    if (Array.isArray(raw.artifacts)) {
+      for (const spec of raw.artifacts) {
+        const parsed = parseArtifactSpec(spec);
+        const built = buildArtifactRecord(parsed.tarball, parsed.mfOrDir, entryBaseUrl);
+        artifacts[parsed.arch] = built.record;
+      }
+    } else if (raw.artifacts && typeof raw.artifacts === 'object') {
+      for (const [arch, val] of Object.entries(raw.artifacts)) {
+        if (typeof val === 'string') {
+          const { tarball, mfOrDir } = parseTarballManifestPair(val, `artifacts.${arch}`);
+          artifacts[arch] = buildArtifactRecord(tarball, mfOrDir, entryBaseUrl).record;
+        } else if (val && typeof val === 'object' && val.tarball && val.manifest) {
+          artifacts[arch] = buildArtifactRecord(val.tarball, val.manifest, entryBaseUrl).record;
+        } else if (val && typeof val === 'object' && val.url && val.archive_sha256) {
+          artifacts[arch] = val;
+        } else {
+          throw new Error(`invalid artifact descriptor for ${filePath}:${arch}`);
+        }
+      }
+    }
+    return normalizeCatalogModule({
+      id: baseManifest.id,
+      name: baseManifest.display_name || baseManifest.id,
+      description: baseManifest.description || '',
+      version: baseManifest.version,
+      kind: baseManifest.kind,
+      scope: baseManifest.scope || 'local',
+      min_zorad_version: baseManifest.min_zorad_version || null,
+      homepage: raw.homepage !== undefined ? raw.homepage : defaultHomepage,
+      changelog: raw.changelog !== undefined ? raw.changelog : defaultChangelog,
+      artifacts,
+      versions: raw.versions,
+    });
+  }
+  return normalizeCatalogModule({
+    ...raw,
+    homepage: raw.homepage !== undefined ? raw.homepage : defaultHomepage,
+    changelog: raw.changelog !== undefined ? raw.changelog : defaultChangelog,
+  });
+}
+
+function pickPerModuleOpt(optVal, idx, total) {
+  if (optVal === undefined || optVal === true) return null;
+  if (Array.isArray(optVal)) {
+    if (optVal.length === 1) return optVal[0] || null;
+    if (optVal.length !== total) {
+      throw new Error(`option count (${optVal.length}) must be 1 or match --manifest count (${total})`);
+    }
+    return optVal[idx] || null;
+  }
+  return typeof optVal === 'string' && optVal ? optVal : null;
+}
+
+export function cmdBuildIndex(opts) {
+  const outPath = opts.out;
+  const manifestPaths = asArray(opts.manifest);
+  const moduleEntryPaths = asArray(opts['module-entry']);
+  const baseUrl = String(opts['base-url'] || '').replace(/\/+$/, '');
+  const artifactSpecs = asArray(opts.artifact);
+  const x86Metas = asArray(opts['x86-meta']);
+  const arm64Metas = asArray(opts['arm64-meta']);
+
+  if (!outPath || (manifestPaths.length === 0 && moduleEntryPaths.length === 0)) {
+    throw new Error(
+      'usage: sign-catalog.mjs build-index --out <index.json> (--manifest <manifest.json> --base-url <https://...> --artifact <[modId:]arch>=<tarball>:<manifest-or-dir> | --module-entry <entry.json>)'
+    );
+  }
+  if (manifestPaths.length > 0 && !baseUrl.startsWith('https://')) {
+    throw new Error(`--base-url must start with https:// (got ${baseUrl})`);
+  }
+  if (manifestPaths.length > 0 && artifactSpecs.length === 0 && x86Metas.length === 0 && arm64Metas.length === 0) {
+    throw new Error('at least one --artifact (or --x86-meta / --arm64-meta) is required with --manifest');
+  }
+
+  const modules = [];
+  const defaultHomepage = typeof opts.homepage === 'string' && opts.homepage ? opts.homepage : null;
+  const defaultChangelog = typeof opts.changelog === 'string' && opts.changelog ? opts.changelog : null;
+
+  if (manifestPaths.length > 0) {
+    const modContexts = manifestPaths.map((mp, idx) => {
+      const baseManifest = JSON.parse(fs.readFileSync(mp, 'utf8'));
+      return {
+        manifest: baseManifest,
+        homepage: pickPerModuleOpt(opts.homepage, idx, manifestPaths.length),
+        changelog: pickPerModuleOpt(opts.changelog, idx, manifestPaths.length),
+        artifacts: {},
+      };
+    });
+    const byId = new Map();
+    for (const ctx of modContexts) {
+      if (byId.has(ctx.manifest.id)) {
+        throw new Error(`duplicate --manifest module id '${ctx.manifest.id}'`);
+      }
+      byId.set(ctx.manifest.id, ctx);
+    }
+
+    const attachMetaList = (arch, metaList, flagName) => {
+      if (metaList.length === 0) return;
+      if (metaList.length !== modContexts.length) {
+        throw new Error(`${flagName} count (${metaList.length}) must match --manifest count (${modContexts.length})`);
+      }
+      for (let i = 0; i < metaList.length; i++) {
+        const { tarball, mfOrDir } = parseTarballManifestPair(metaList[i], flagName);
+        const built = buildArtifactRecord(tarball, mfOrDir, baseUrl);
+        modContexts[i].artifacts[arch] = built.record;
+      }
+    };
+    attachMetaList('x86_64', x86Metas, '--x86-meta');
+    attachMetaList('aarch64', arm64Metas, '--arm64-meta');
+
+    for (const spec of artifactSpecs) {
+      const parsed = parseArtifactSpec(spec);
+      const built = buildArtifactRecord(parsed.tarball, parsed.mfOrDir, baseUrl);
+      let targetCtx = null;
+      if (parsed.targetModuleId) {
+        targetCtx = byId.get(parsed.targetModuleId);
+        if (!targetCtx) {
+          throw new Error(`--artifact references unknown module id '${parsed.targetModuleId}': ${spec}`);
+        }
+      } else if (modContexts.length === 1) {
+        targetCtx = modContexts[0];
+      } else if (built.moduleId && byId.has(built.moduleId)) {
+        targetCtx = byId.get(built.moduleId);
+      } else {
+        throw new Error(
+          `cannot match --artifact '${spec}' to a --manifest module (found manifest id '${built.moduleId || ''}')`
+        );
+      }
+      targetCtx.artifacts[parsed.arch] = built.record;
+    }
+
+    for (const ctx of modContexts) {
+      modules.push(normalizeCatalogModule({
+        id: ctx.manifest.id,
+        name: ctx.manifest.display_name || ctx.manifest.id,
+        description: ctx.manifest.description || '',
+        version: ctx.manifest.version,
+        kind: ctx.manifest.kind,
+        scope: ctx.manifest.scope || 'local',
+        min_zorad_version: ctx.manifest.min_zorad_version || null,
+        homepage: ctx.homepage,
+        changelog: ctx.changelog,
+        artifacts: ctx.artifacts,
+      }));
+    }
+  }
+
+  for (const entryPath of moduleEntryPaths) {
+    modules.push(loadModuleEntryFile(entryPath, baseUrl, defaultHomepage, defaultChangelog));
+  }
+
+  const seenIds = new Set();
+  for (const m of modules) {
+    if (seenIds.has(m.id)) {
+      throw new Error(`duplicate catalog module id '${m.id}'`);
+    }
+    seenIds.add(m.id);
+  }
+  // Sort modules by ID to match zora_module::CatalogIndex::signing_bytes().
+  modules.sort((a, b) => cmpUtf8(a.id, b.id));
+
   const generatedAt = opts['generated-at']
     ? Number(opts['generated-at'])
     : Math.floor(Date.now() / 1000);
@@ -348,7 +568,7 @@ function cmdBuildIndex(opts) {
   const index = {
     schema_version: 1,
     generated_at: generatedAt,
-    modules: [modEntry],
+    modules,
     signature: null,
   };
   const privKey = resolveSigningKey(opts);
@@ -363,24 +583,24 @@ function cmdBuildIndex(opts) {
   }
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, `${JSON.stringify(index, null, 2)}\n`, 'utf8');
-  process.stdout.write(`wrote ${outPath} (signed=${Boolean(index.signature)})\n`);
+  process.stdout.write(`wrote ${outPath} (modules=${modules.length}, signed=${Boolean(index.signature)})\n`);
 }
 
 function cmdVerify(opts) {
   const indexPath = opts.index;
   const pubHex = opts['pubkey-hex'];
   if (!indexPath || !pubHex) {
-    throw new Error('usage: sign-catalog.mjs verify --index <index.json> --pubkey-hex <64hex> [--manifest <path>]');
+    throw new Error('usage: sign-catalog.mjs verify --index <index.json> --pubkey-hex <64hex> [--manifest <path> ...]');
   }
   const pubKey = loadEd25519PublicKey(pubHex);
   const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
   if (!index.signature || !verifyEd25519(catalogSigningBytes(index), index.signature, pubKey)) {
     throw new Error('catalog index signature verification failed');
   }
-  if (opts.manifest) {
-    const manifest = JSON.parse(fs.readFileSync(opts.manifest, 'utf8'));
+  for (const manifestPath of asArray(opts.manifest)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     if (!manifest.signature || !verifyEd25519(manifestSigningBytes(manifest), manifest.signature, pubKey)) {
-      throw new Error('manifest signature verification failed');
+      throw new Error(`manifest signature verification failed: ${manifestPath}`);
     }
   }
   process.stdout.write('OK\n');
@@ -478,6 +698,125 @@ function cmdSelftest() {
   ]);
   assert(h1 === h2, 'package_sha256 must be order-independent');
   assert(h1 !== h3, 'package_sha256 must include exec bit');
+
+  // Multi-module build-index round-trip (repeatable --manifest + --module-entry + legacy single-module).
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zora-catalog-selftest-'));
+  try {
+    const seedHex = seed.toString('hex');
+    const mkModuleFixture = (id, slug, version, scope, displayName) => {
+      const baseManifestPath = path.join(tmpDir, `${slug}-base.json`);
+      const mfBase = {
+        id,
+        version,
+        kind: 'l2',
+        scope,
+        min_zorad_version: '4.5.0',
+        display_name: displayName,
+        description: `${displayName} module`,
+        read_actions: ['status'],
+        write_actions: ['config_set'],
+        allowed_paths: ['data'],
+        ui_entry: 'ui/index.html',
+        sha256: '0'.repeat(64),
+        signature: null,
+        limits: { mem_mb: 32, rpc_timeout_ms: 5000, job_timeout_ms: 15000 },
+      };
+      fs.writeFileSync(baseManifestPath, `${JSON.stringify(mfBase, null, 2)}\n`, 'utf8');
+      const arches = {};
+      for (const arch of ['x86_64', 'aarch64']) {
+        const pkgDir = path.join(tmpDir, `${slug}-${arch}`);
+        fs.mkdirSync(path.join(pkgDir, 'bin'), { recursive: true });
+        const binPath = path.join(pkgDir, 'bin', slug);
+        fs.writeFileSync(binPath, Buffer.from(`${slug}-${arch}-bin`));
+        fs.chmodSync(binPath, 0o755);
+        fs.writeFileSync(path.join(pkgDir, 'manifest.json'), `${JSON.stringify(mfBase, null, 2)}\n`, 'utf8');
+        cmdPreparePkg({ dir: pkgDir, 'key-hex': seedHex });
+        const tarPath = path.join(tmpDir, `${slug}-${arch}-musl.tar.gz`);
+        fs.writeFileSync(tarPath, Buffer.from(`fake-tar-${slug}-${arch}`));
+        arches[arch] = { tarPath, manifestPath: path.join(pkgDir, 'manifest.json') };
+      }
+      return { baseManifestPath, arches };
+    };
+
+    const apFix = mkModuleFixture('zora.ap.ssh', 'zora-mod-ap-ssh', '0.1.3', 'remote', 'AP SSH');
+    const grFix = mkModuleFixture('zora.game.radar', 'zora-mod-game-radar', '0.1.0', 'local', 'Game Radar');
+
+    // Pass reverse order (game.radar before ap.ssh) to verify ID sorting before signing.
+    const multiOut = path.join(tmpDir, 'multi-index.json');
+    cmdBuildIndex({
+      out: multiOut,
+      manifest: [grFix.baseManifestPath, apFix.baseManifestPath],
+      'base-url': 'https://github.com/rheatin/zora-modules/releases/download/v0.2.0',
+      homepage: 'https://github.com/rheatin/zora-modules',
+      'generated-at': '1798625000',
+      'key-hex': seedHex,
+      artifact: [
+        `x86_64=${grFix.arches.x86_64.tarPath}:${grFix.arches.x86_64.manifestPath}`,
+        `aarch64=${grFix.arches.aarch64.tarPath}:${grFix.arches.aarch64.manifestPath}`,
+        `x86_64=${apFix.arches.x86_64.tarPath}:${apFix.arches.x86_64.manifestPath}`,
+        `aarch64=${apFix.arches.aarch64.tarPath}:${apFix.arches.aarch64.manifestPath}`,
+      ],
+    });
+    const multiParsed = JSON.parse(fs.readFileSync(multiOut, 'utf8'));
+    assert(multiParsed.modules.length === 2, 'multi-module index has 2 modules');
+    assert(multiParsed.modules[0].id === 'zora.ap.ssh', 'modules sorted by id [0]');
+    assert(multiParsed.modules[1].id === 'zora.game.radar', 'modules sorted by id [1]');
+    assert(Object.keys(multiParsed.modules[0].artifacts).join(',') === 'aarch64,x86_64', 'artifacts sorted by arch');
+    assert(verifyEd25519(catalogSigningBytes(multiParsed), multiParsed.signature, pubKey), 'multi-module index verifies');
+    const reordered = { ...multiParsed, modules: [multiParsed.modules[1], multiParsed.modules[0]] };
+    assert(verifyEd25519(catalogSigningBytes(reordered), multiParsed.signature, pubKey), 'canonical signing bytes ignore input order');
+    const tamperedMulti = {
+      ...multiParsed,
+      modules: [multiParsed.modules[0], { ...multiParsed.modules[1], version: '9.9.9' }],
+    };
+    assert(!verifyEd25519(catalogSigningBytes(tamperedMulti), multiParsed.signature, pubKey), 'tampering second module invalidates signature');
+
+    // Repeatable --module-entry descriptor round-trip must produce byte-identical signing bytes.
+    const entryGrPath = path.join(tmpDir, 'entry-gr.json');
+    const entryApPath = path.join(tmpDir, 'entry-ap.json');
+    fs.writeFileSync(entryGrPath, JSON.stringify({
+      manifest: grFix.baseManifestPath,
+      artifacts: {
+        x86_64: { tarball: grFix.arches.x86_64.tarPath, manifest: grFix.arches.x86_64.manifestPath },
+        aarch64: { tarball: grFix.arches.aarch64.tarPath, manifest: grFix.arches.aarch64.manifestPath },
+      },
+    }), 'utf8');
+    fs.writeFileSync(entryApPath, JSON.stringify({
+      manifest: apFix.baseManifestPath,
+      artifacts: {
+        x86_64: { tarball: apFix.arches.x86_64.tarPath, manifest: apFix.arches.x86_64.manifestPath },
+        aarch64: { tarball: apFix.arches.aarch64.tarPath, manifest: apFix.arches.aarch64.manifestPath },
+      },
+    }), 'utf8');
+    const entryOut = path.join(tmpDir, 'entry-index.json');
+    cmdBuildIndex({
+      out: entryOut,
+      'module-entry': [entryGrPath, entryApPath],
+      'base-url': 'https://github.com/rheatin/zora-modules/releases/download/v0.2.0',
+      homepage: 'https://github.com/rheatin/zora-modules',
+      'generated-at': '1798625000',
+      'key-hex': seedHex,
+    });
+    const entryParsed = JSON.parse(fs.readFileSync(entryOut, 'utf8'));
+    assert(entryParsed.signature === multiParsed.signature, '--module-entry produces identical catalog signature');
+
+    // Legacy single-module CLI compatibility check.
+    const singleOut = path.join(tmpDir, 'single-index.json');
+    cmdBuildIndex({
+      out: singleOut,
+      manifest: apFix.baseManifestPath,
+      'base-url': 'https://github.com/rheatin/zora-modules/releases/download/v0.1.3',
+      homepage: 'https://github.com/rheatin/zora-modules',
+      'generated-at': '1798625000',
+      'key-hex': seedHex,
+      artifact: `x86_64=${apFix.arches.x86_64.tarPath}:${apFix.arches.x86_64.manifestPath}`,
+    });
+    const singleParsed = JSON.parse(fs.readFileSync(singleOut, 'utf8'));
+    assert(singleParsed.modules.length === 1 && singleParsed.modules[0].id === 'zora.ap.ssh', 'legacy single-module build-index works');
+    assert(verifyEd25519(catalogSigningBytes(singleParsed), singleParsed.signature, pubKey), 'legacy single-module index verifies');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 
   process.stdout.write('sign-catalog selftest OK\n');
 }

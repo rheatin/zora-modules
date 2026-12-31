@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   test:
-    name: Test & Clippy (zora-mod-ap-ssh)
+    name: Test & Clippy (All Modules)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -50,17 +50,28 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: zora-mod-ap-ssh
-          key: test-ap-ssh
+          workspaces: |
+            zora-mod-ap-ssh
+            zora-mod-game-radar
+          key: test-all-modules
 
-      - name: Check UI bridge
+      - name: Check UI bridges
         run: |
           node --check zora-mod-ap-ssh/ui/index.js
           node --check zora-mod-ap-ssh/luci/ap_ssh.js
           node zora-mod-ap-ssh/tests/ui_bridge.mjs
+          node --check zora-mod-game-radar/ui/index.js
+          node --check zora-mod-game-radar/luci/game_radar.js
+          node zora-mod-game-radar/tests/ui_bridge.mjs
 
-      - name: Cargo test & clippy
+      - name: Cargo test & clippy (zora-mod-ap-ssh)
         working-directory: zora-mod-ap-ssh
+        run: |
+          cargo test --all-targets
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Cargo test & clippy (zora-mod-game-radar)
+        working-directory: zora-mod-game-radar
         run: |
           cargo test --all-targets
           cargo clippy --all-targets -- -D warnings
@@ -128,49 +139,58 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: zora-mod-ap-ssh
-          key: musl-ap-ssh-${{ matrix.arch }}
+          workspaces: |
+            zora-mod-ap-ssh
+            zora-mod-game-radar
+          key: musl-all-modules-${{ matrix.arch }}
 
-      - name: Build static musl binary
-        working-directory: zora-mod-ap-ssh
+      - name: Build static musl binaries
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.linker }}
         run: |
-          cargo build --release --target ${{ matrix.target }}
+          set -euo pipefail
+          for MOD in zora-mod-ap-ssh zora-mod-game-radar; do
+            (cd "$MOD" && cargo build --release --target ${{ matrix.target }})
+          done
 
-      - name: Package clean tarball, sign manifest & compute SHA-256
+      - name: Package clean tarballs, sign manifests & compute SHA-256
         env:
           ZORA_MODULE_SIGNING_KEY: ${{ secrets.ZORA_MODULE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          PKG="zora-mod-ap-ssh-${{ matrix.arch }}-musl"
-          OUT="dist/$PKG"
-          rm -rf "$OUT"
-          mkdir -p "$OUT/bin" "$OUT/ui" "$OUT/luci"
-          cp "zora-mod-ap-ssh/target/${{ matrix.target }}/release/zora-mod-ap-ssh" "$OUT/bin/"
-          ${{ matrix.strip_cmd }} "$OUT/bin/zora-mod-ap-ssh"
-          chmod 755 "$OUT/bin/zora-mod-ap-ssh"
-          file "$OUT/bin/zora-mod-ap-ssh"
-          cp zora-mod-ap-ssh/manifest.json "$OUT/manifest.json"
-          cp zora-mod-ap-ssh/ui/* "$OUT/ui/"
-          cp zora-mod-ap-ssh/luci/*.js "$OUT/luci/"
-          chmod 644 "$OUT/manifest.json" "$OUT/ui/"* "$OUT/luci/"*
-          # Recompute package_sha256 over the tarball payload (bin/ + ui/ + luci/) and sign manifest.
-          node scripts/sign-catalog.mjs prepare-pkg --dir "$OUT" --key-env ZORA_MODULE_SIGNING_KEY --print-json
-          cp "$OUT/manifest.json" "dist/manifest-${{ matrix.arch }}.json"
-          # Pack manifest.json, bin/, ui/, luci/ at archive root (zorad extracts directly into stage_dir).
-          tar -C "$OUT" -czf "dist/$PKG.tar.gz" manifest.json bin ui luci
-          (cd dist && sha256sum "$PKG.tar.gz" > "$PKG.tar.gz.sha256")
-          ls -lh "dist/$PKG.tar.gz" "dist/$PKG.tar.gz.sha256"
+          for MOD in zora-mod-ap-ssh zora-mod-game-radar; do
+            PKG="${MOD}-${{ matrix.arch }}-musl"
+            OUT="dist/$PKG"
+            rm -rf "$OUT"
+            mkdir -p "$OUT/bin" "$OUT/ui" "$OUT/luci"
+            cp "${MOD}/target/${{ matrix.target }}/release/${MOD}" "$OUT/bin/"
+            ${{ matrix.strip_cmd }} "$OUT/bin/${MOD}"
+            chmod 755 "$OUT/bin/${MOD}"
+            file "$OUT/bin/${MOD}"
+            cp "${MOD}/manifest.json" "$OUT/manifest.json"
+            cp "${MOD}/ui/"* "$OUT/ui/"
+            cp "${MOD}/luci/"*.js "$OUT/luci/"
+            chmod 644 "$OUT/manifest.json" "$OUT/ui/"* "$OUT/luci/"*
+            # Recompute package_sha256 over the tarball payload (bin/ + ui/ + luci/) and sign manifest.
+            node scripts/sign-catalog.mjs prepare-pkg --dir "$OUT" --key-env ZORA_MODULE_SIGNING_KEY --print-json
+            cp "$OUT/manifest.json" "dist/manifest-${MOD}-${{ matrix.arch }}.json"
+            # Pack manifest.json, bin/, ui/, luci/ at archive root (zorad extracts directly into stage_dir).
+            tar -C "$OUT" -czf "dist/$PKG.tar.gz" manifest.json bin ui luci
+            (cd dist && sha256sum "$PKG.tar.gz" > "$PKG.tar.gz.sha256")
+            ls -lh "dist/$PKG.tar.gz" "dist/$PKG.tar.gz.sha256"
+          done
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zora-mod-ap-ssh-${{ matrix.arch }}-musl
+          name: zora-modules-${{ matrix.arch }}-musl
           path: |
             dist/zora-mod-ap-ssh-${{ matrix.arch }}-musl.tar.gz
             dist/zora-mod-ap-ssh-${{ matrix.arch }}-musl.tar.gz.sha256
-            dist/manifest-${{ matrix.arch }}.json
+            dist/manifest-zora-mod-ap-ssh-${{ matrix.arch }}.json
+            dist/zora-mod-game-radar-${{ matrix.arch }}-musl.tar.gz
+            dist/zora-mod-game-radar-${{ matrix.arch }}-musl.tar.gz.sha256
+            dist/manifest-zora-mod-game-radar-${{ matrix.arch }}.json
 
   release:
     name: Generate signed catalog & publish release
@@ -185,16 +205,16 @@ jobs:
       - name: Download x86_64 artifact
         uses: actions/download-artifact@v4
         with:
-          name: zora-mod-ap-ssh-x86_64-musl
+          name: zora-modules-x86_64-musl
           path: dist
 
       - name: Download aarch64 artifact
         uses: actions/download-artifact@v4
         with:
-          name: zora-mod-ap-ssh-aarch64-musl
+          name: zora-modules-aarch64-musl
           path: dist
 
-      - name: Build & sign catalog index.json
+      - name: Build & sign multi-module catalog index.json
         env:
           ZORA_MODULE_SIGNING_KEY: ${{ secrets.ZORA_MODULE_SIGNING_KEY }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
@@ -212,12 +232,15 @@ jobs:
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
           node scripts/sign-catalog.mjs build-index \
             --out dist/index.json \
-            --manifest zora-mod-ap-ssh/manifest.json \
             --base-url "$BASE_URL" \
             --homepage "https://github.com/${{ github.repository }}" \
             --key-env ZORA_MODULE_SIGNING_KEY \
-            --artifact "x86_64=dist/zora-mod-ap-ssh-x86_64-musl.tar.gz:dist/manifest-x86_64.json" \
-            --artifact "aarch64=dist/zora-mod-ap-ssh-aarch64-musl.tar.gz:dist/manifest-aarch64.json"
+            --manifest zora-mod-ap-ssh/manifest.json \
+            --manifest zora-mod-game-radar/manifest.json \
+            --artifact "x86_64=dist/zora-mod-ap-ssh-x86_64-musl.tar.gz:dist/manifest-zora-mod-ap-ssh-x86_64.json" \
+            --artifact "aarch64=dist/zora-mod-ap-ssh-aarch64-musl.tar.gz:dist/manifest-zora-mod-ap-ssh-aarch64.json" \
+            --artifact "x86_64=dist/zora-mod-game-radar-x86_64-musl.tar.gz:dist/manifest-zora-mod-game-radar-x86_64.json" \
+            --artifact "aarch64=dist/zora-mod-game-radar-aarch64-musl.tar.gz:dist/manifest-zora-mod-game-radar-aarch64.json"
           cat dist/index.json
 
       - name: Upload catalog bundle artifact
@@ -229,6 +252,10 @@ jobs:
             dist/zora-mod-ap-ssh-x86_64-musl.tar.gz.sha256
             dist/zora-mod-ap-ssh-aarch64-musl.tar.gz
             dist/zora-mod-ap-ssh-aarch64-musl.tar.gz.sha256
+            dist/zora-mod-game-radar-x86_64-musl.tar.gz
+            dist/zora-mod-game-radar-x86_64-musl.tar.gz.sha256
+            dist/zora-mod-game-radar-aarch64-musl.tar.gz
+            dist/zora-mod-game-radar-aarch64-musl.tar.gz.sha256
             dist/index.json
 
       - name: Publish GitHub Release
@@ -242,4 +269,8 @@ jobs:
             dist/zora-mod-ap-ssh-x86_64-musl.tar.gz.sha256
             dist/zora-mod-ap-ssh-aarch64-musl.tar.gz
             dist/zora-mod-ap-ssh-aarch64-musl.tar.gz.sha256
+            dist/zora-mod-game-radar-x86_64-musl.tar.gz
+            dist/zora-mod-game-radar-x86_64-musl.tar.gz.sha256
+            dist/zora-mod-game-radar-aarch64-musl.tar.gz
+            dist/zora-mod-game-radar-aarch64-musl.tar.gz.sha256
             dist/index.json
