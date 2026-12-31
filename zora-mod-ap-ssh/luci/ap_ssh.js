@@ -294,23 +294,77 @@ return baseclass.extend({
 		var hById = {}; health.forEach(function(h) { if (h && h.ap_id) hById[h.ap_id] = h; });
 		var rByAp = {}; radios.forEach(function(r) { if (r && r.ap_id) { if (!rByAp[r.ap_id]) rByAp[r.ap_id] = []; rByAp[r.ap_id].push(r); } });
 		var sByAp = {}; stations.forEach(function(s) { if (s && s.ap_id) { if (!sByAp[s.ap_id]) sByAp[s.ap_id] = []; sByAp[s.ap_id].push(s); } });
-		var sel = (host && host._apsFlowSelected) || null;
-		var selDetail = null;
+		var expMap = (host && host._apsFlowExpanded) || {};
 
 		var useGrouped = stations.length > 6;
 		var bandOrder = ['6GHz', '5GHz', '2.4GHz'];
-		var maxNodes = useGrouped ? Math.max(2, bandOrder.length) : Math.max(2, stations.length, aps.length);
-		var W = 580, rowH = useGrouped ? 64 : 54, padY = 26;
-		var H = Math.max(220, Math.min(360, padY * 2 + maxNodes * rowH + Math.max(0, aps.length - 1) * 18));
-		var rx = 14, rw = 108, rh = 58, ry = (H - rh) / 2;
-		var ax = 178, aw = 146, ah = 60;
-		var sx = 412, sw = 156, sh = useGrouped ? 48 : 42;
-		var paths = [], nodes = [], staSlot = 0;
-		var activeGroups = useGrouped ? bandOrder.filter(function(b) { return stations.some(function(s) { return String(s.band || '') === b; }); }) : [];
-		if (useGrouped && !activeGroups.length) activeGroups = ['Wi-Fi'];
-		var totalSta = useGrouped ? Math.max(1, activeGroups.length) : Math.max(1, stations.length);
-		var staSpan = Math.max(rh, H - padY * 2);
-		var apSlotGap = aps.length > 1 ? ((H - padY * 2 - aps.length * ah) / Math.max(1, aps.length - 1)) : 0;
+		var padX = 16, padY = 24;
+		var rw = 112, rh = 58, rx = padX;
+		var aw = 148, ah = 60, ax = rx + rw + 54;
+		var bw = 166, bh = 50, bx = ax + aw + 68;
+		var cw = 188, ch = 44, cGap = 10, cxCol = bx + bw + 72;
+		var bGap = 18, apGap = 28;
+		var paths = [], nodes = [];
+		var hasAnyExpanded = false;
+
+		// Pre-compute stacked vertical layout so expanded bands never overlap.
+		var curY = padY;
+		var apLayouts = aps.map(function(ap) {
+			var h = hById[ap.id] || {};
+			var online = String(h.status || '').toLowerCase() === 'online';
+			var apStas = (sByAp[ap.id] || []).slice().sort(function(a, b) {
+				return bandRank(a.band) - bandRank(b.band) || (Number(b.rssi || b.snr) || -999) - (Number(a.rssi || a.snr) || -999);
+			});
+			var apRads = (rByAp[ap.id] || []).filter(function(r) {
+				var ifn = String(r && r.iface || '').toLowerCase();
+				return !/^(wifi|bh|hostap|mld-)/.test(ifn) && !!String(r && r.ssid || '').trim();
+			});
+			var radCount = apRads.length || (rByAp[ap.id] || []).length;
+			var apStartY = curY;
+			var items = [];
+
+			if (useGrouped) {
+				var bNames = bandOrder.filter(function(b) { return apStas.some(function(s) { return String(s.band || '') === b; }); });
+				var extra = [];
+				apStas.forEach(function(s) {
+					var b = String(s.band || 'Wi-Fi').trim() || 'Wi-Fi';
+					if (bNames.indexOf(b) < 0 && extra.indexOf(b) < 0) extra.push(b);
+				});
+				bNames = bNames.concat(extra);
+				if (!bNames.length) bNames = ['Wi-Fi'];
+
+				bNames.forEach(function(bandName, bi) {
+					var grpStas = apStas.filter(function(s) { return bandName === 'Wi-Fi' || String(s.band || 'Wi-Fi') === bandName; });
+					if (!grpStas.length) return;
+					var key = ap.id + '|' + bandName;
+					var isExp = !!expMap[key];
+					if (isExp) hasAnyExpanded = true;
+					var slotH = isExp ? Math.max(bh, grpStas.length * ch + Math.max(0, grpStas.length - 1) * cGap) : bh;
+					var slotTop = curY;
+					var bandCy = slotTop + slotH / 2;
+					items.push({ kind: 'band', key: key, band: bandName, isExp: isExp, stas: grpStas, slotTop: slotTop, slotH: slotH, cy: bandCy });
+					curY += slotH + (bi < bNames.length - 1 ? bGap : 0);
+				});
+			} else {
+				if (apStas.length) {
+					apStas.forEach(function(st, si) {
+						items.push({ kind: 'sta', st: st, cy: curY + ch / 2 });
+						curY += ch + (si < apStas.length - 1 ? cGap : 0);
+					});
+				} else {
+					curY += ah;
+				}
+			}
+			var blockH = Math.max(ah, curY - apStartY);
+			var apCy = apStartY + blockH / 2;
+			curY = apStartY + blockH + apGap;
+			return { ap: ap, h: h, online: online, apStas: apStas, apRads: apRads, radCount: radCount, cy: apCy, items: items };
+		});
+
+		var W = hasAnyExpanded ? (cxCol + cw + padX) : (bx + bw + padX);
+		var H = Math.max(220, curY - apGap + padY);
+		var routerCy = apLayouts.length ? ((apLayouts[0].cy + apLayouts[apLayouts.length - 1].cy) / 2) : (H / 2);
+		var ry = routerCy - rh / 2;
 
 		var rName = en ? 'Zora Router' : '主路由 Zora';
 		var rSub = (aps.length + ' AP · ' + stations.length + (en ? ' Wi-Fi' : ' 无线'));
@@ -323,26 +377,17 @@ return baseclass.extend({
 			'</g>'
 		);
 
-		aps.forEach(function(ap, ai) {
-			var h = hById[ap.id] || {};
-			var online = String(h.status || '').toLowerCase() === 'online';
-			var apStas = (sByAp[ap.id] || []).slice().sort(function(a, b) {
-				return bandRank(a.band) - bandRank(b.band) || (Number(b.rssi || b.snr) || -999) - (Number(a.rssi || a.snr) || -999);
-			});
-			var apRads = (rByAp[ap.id] || []).filter(function(r) {
-				var ifn = String(r && r.iface || '').toLowerCase();
-				return !/^(wifi|bh|hostap|mld-)/.test(ifn) && !!String(r && r.ssid || '').trim();
-			});
-			var radCount = apRads.length || (rByAp[ap.id] || []).length;
-			var ay = aps.length === 1 ? ((H - ah) / 2) : (padY + ai * (ah + apSlotGap));
-			var x1 = rx + rw, y1 = ry + rh / 2, x2 = ax, y2 = ay + ah / 2, cx = (x1 + x2) / 2;
+		apLayouts.forEach(function(lay) {
+			var ap = lay.ap, h = lay.h, online = lay.online, apStas = lay.apStas, apRads = lay.apRads;
+			var ay = lay.cy - ah / 2;
+			var x1 = rx + rw, y1 = routerCy, x2 = ax, y2 = lay.cy, cpx = (x1 + x2) / 2;
 			paths.push(
-				'<path class="zora-apf-edge is-uplink' + (online ? '' : ' is-off') + '" d="M' + x1 + ',' + y1 + ' C' + cx + ',' + y1 + ' ' + cx + ',' + y2 + ' ' + x2 + ',' + y2 + '"/>' +
-				'<text x="' + cx + '" y="' + ((y1 + y2) / 2 - 7) + '" text-anchor="middle" class="zora-apf-edge-lbl mono">' + esc(en ? 'LAN' : '有线') + '</text>'
+				'<path class="zora-apf-edge is-uplink' + (online ? '' : ' is-off') + '" d="M' + x1 + ',' + y1 + ' C' + cpx + ',' + y1 + ' ' + cpx + ',' + y2 + ' ' + x2 + ',' + y2 + '"/>' +
+				'<text x="' + cpx + '" y="' + ((y1 + y2) / 2 - 7) + '" text-anchor="middle" class="zora-apf-edge-lbl mono">' + esc(en ? 'LAN' : '有线') + '</text>'
 			);
 			var apMeta = [];
 			if (h.max_temp_c != null && isFinite(Number(h.max_temp_c))) apMeta.push(Number(h.max_temp_c).toFixed(0) + '°C');
-			apMeta.push(radCount + (en ? 'R' : '射频'));
+			apMeta.push(lay.radCount + (en ? 'R' : '射频'));
 			nodes.push(
 				'<g class="zora-apf-node is-ap">' +
 					'<rect x="' + ax + '" y="' + ay + '" width="' + aw + '" height="' + ah + '" rx="12"/>' +
@@ -352,95 +397,236 @@ return baseclass.extend({
 				'</g>'
 			);
 
-			if (useGrouped) {
-				activeGroups.forEach(function(bandName) {
-					var grpStas = apStas.filter(function(s) { return bandName === 'Wi-Fi' || String(s.band || '') === bandName; });
-					if (!grpStas.length) return;
-					var idx = staSlot++, cy = padY + (staSpan / totalSta) * (idx + 0.5), sy = cy - sh / 2;
-					var sx1 = ax + aw, sy1 = ay + ah / 2, sx2 = sx, sy2 = cy, scx = (sx1 + sx2) / 2;
+			var drawClientNode = function(st, px, py, fromX, fromY, drawBandEdge) {
+				var col = bandColorHex(st.band), mloOn = hasRealMlo(st.mlo);
+				var mbps = Number(st.txrate_mbps || st.rxrate_mbps || 0);
+				var swLine = Math.max(1.3, Math.min(3.2, mbps > 0 ? (1.1 + Math.log10(mbps + 10) * 0.5) : 1.5));
+				var cyNode = py + ch / 2, scx = (fromX + px) / 2;
+				paths.push(
+					'<path class="zora-apf-edge is-wifi' + (mloOn ? ' is-mlo' : '') + '" d="M' + fromX + ',' + fromY + ' C' + scx + ',' + fromY + ' ' + scx + ',' + cyNode + ' ' + px + ',' + cyNode + '" stroke="' + col + '" stroke-width="' + swLine.toFixed(2) + '"/>' +
+					'<circle cx="' + px + '" cy="' + cyNode + '" r="2.8" fill="' + col + '"/>'
+				);
+				if (drawBandEdge) {
+					var edgeLbl = [st.band || '', mloOn ? 'MLO' : ''].filter(Boolean).join(' · ');
+					var lblY = cyNode < fromY ? (cyNode - 8) : (cyNode > fromY ? (cyNode + 15) : (cyNode - 8));
+					if (edgeLbl) paths.push('<text x="' + (px - 8) + '" y="' + lblY.toFixed(1) + '" text-anchor="end" class="zora-apf-edge-lbl mono" fill="' + col + '">' + esc(edgeLbl) + '</text>');
+				} else if (mloOn) {
+					paths.push('<text x="' + (px - 8) + '" y="' + (cyNode - 6).toFixed(1) + '" text-anchor="end" class="zora-apf-edge-lbl mono" fill="' + col + '">MLO</text>');
+				}
+				var cli = lookupClient(ov, st.mac);
+				var nameTxt = trunc((cli && cli.name) ? cli.name : (st.mac || '—'), 20);
+				var gen = fmtMode(st.mode);
+				var rateTxt = st.txrate || (st.txrate_mbps ? (Math.round(st.txrate_mbps) + 'M') : '');
+				var sigTxt = (st.rssi != null && isFinite(Number(st.rssi))) ? (Math.round(Number(st.rssi)) + 'dBm') : (st.snr != null ? ('SNR ' + Math.round(Number(st.snr))) : '');
+				var subTxt = [gen, sigTxt, rateTxt].filter(Boolean).join(' · ');
+				var ri = signalInfo(st);
+				var dotCol = ri.level === 1 ? 'var(--danger)' : (ri.level === 2 ? 'var(--warn)' : col);
+				var clickAttrs = (cli && (cli.ip || cli.mac))
+					? (' data-ap-open-ip="' + esc(cli.ip || '') + '" data-ap-open-mac="' + esc(cli.mac || st.mac || '') + '" style="cursor:pointer;"')
+					: '';
+				nodes.push(
+					'<g class="zora-apf-node is-sta' + (cli ? ' is-linked' : '') + '"' + clickAttrs + '>' +
+						'<rect x="' + px + '" y="' + py + '" width="' + cw + '" height="' + ch + '" rx="10" stroke-opacity="0.5"/>' +
+						'<circle cx="' + (px + 11) + '" cy="' + (py + 16) + '" r="2.8" fill="' + dotCol + '"/>' +
+						'<text x="' + (px + 19) + '" y="' + (py + 20) + '" class="zora-apf-sta-name' + (cli && cli.name ? '' : ' mono') + '">' + esc(nameTxt) + '</text>' +
+						'<text x="' + (px + 11) + '" y="' + (py + 35) + '" class="zora-apf-sub mono">' + esc(subTxt || '—') + '</text>' +
+					'</g>'
+				);
+			};
+
+			lay.items.forEach(function(it) {
+				if (it.kind === 'band') {
+					var bandName = it.band, grpStas = it.stas, isExp = it.isExp;
+					var by = it.cy - bh / 2;
 					var col = bandColorHex(bandName);
 					var radMatch = apRads.find(function(r) { return String(r.band || '') === bandName && !/^mimesh/i.test(String(r.ssid || '')); }) || {};
 					var maxMbps = grpStas.reduce(function(m, s) { return Math.max(m, Number(s.txrate_mbps || s.rxrate_mbps || 0)); }, 0);
 					var swLine = Math.max(1.8, Math.min(4.2, 1.4 + Math.log10(grpStas.length + 1) * 1.4));
-					var lblY = sy2 < sy1 ? (sy2 - 10) : (sy2 > sy1 ? (sy2 + 17) : (sy2 - 10));
+					var sx1 = ax + aw, sy1 = lay.cy, sx2 = bx, sy2 = it.cy, scx = (sx1 + sx2) / 2;
+					var lblY = sy2 < sy1 ? (sy2 - 9) : (sy2 > sy1 ? (sy2 + 16) : (sy2 - 9));
 					var grpSub = [radMatch.channel != null ? ('CH' + radMatch.channel) : '', radMatch.width_mhz ? (radMatch.width_mhz + 'M') : '', maxMbps > 0 ? ('≤' + Math.round(maxMbps) + 'M') : ''].filter(Boolean).join(' · ');
-					var isSel = !!(sel && sel.apId === ap.id && sel.band === bandName);
-					if (isSel) selDetail = { ap: ap, band: bandName, color: col, stas: grpStas, radio: radMatch };
 					paths.push(
-						'<path class="zora-apf-edge is-wifi' + (isSel ? ' is-mlo' : '') + '" d="M' + sx1 + ',' + sy1 + ' C' + scx + ',' + sy1 + ' ' + scx + ',' + sy2 + ' ' + sx2 + ',' + sy2 + '" stroke="' + col + '" stroke-width="' + swLine.toFixed(2) + '"/>' +
+						'<path class="zora-apf-edge is-wifi' + (isExp ? ' is-mlo' : '') + '" d="M' + sx1 + ',' + sy1 + ' C' + scx + ',' + sy1 + ' ' + scx + ',' + sy2 + ' ' + sx2 + ',' + sy2 + '" stroke="' + col + '" stroke-width="' + swLine.toFixed(2) + '"/>' +
 						'<circle cx="' + sx2 + '" cy="' + sy2 + '" r="3.2" fill="' + col + '"/>' +
-						'<text x="' + (sx2 - 10) + '" y="' + lblY.toFixed(1) + '" text-anchor="end" class="zora-apf-edge-lbl mono" fill="' + col + '">' + esc(grpStas.length + (en ? ' dev' : ' 台')) + '</text>'
+						'<text x="' + (sx2 - 9) + '" y="' + lblY.toFixed(1) + '" text-anchor="end" class="zora-apf-edge-lbl mono" fill="' + col + '">' + esc(grpStas.length + (en ? ' dev' : ' 台')) + '</text>'
 					);
 					nodes.push(
-						'<g class="zora-apf-node is-sta is-band' + (isSel ? ' is-selected' : '') + '" role="button" tabindex="0" aria-expanded="' + (isSel ? 'true' : 'false') + '" data-ap-flow-ap="' + esc(ap.id) + '" data-ap-flow-band="' + esc(bandName) + '" style="cursor:pointer;">' +
-							'<rect x="' + sx + '" y="' + sy + '" width="' + sw + '" height="' + sh + '" rx="10" stroke-opacity="' + (isSel ? '0.95' : '0.55') + '"' + (isSel ? (' stroke="' + col + '"') : '') + '/>' +
-							'<text x="' + (sx + 10) + '" y="' + (sy + 19) + '" class="zora-apf-sta-name" fill="' + col + '">' + esc(trunc(bandName + (radMatch.ssid ? (' · ' + radMatch.ssid) : ''), 18)) + '</text>' +
-							'<text x="' + (sx + 10) + '" y="' + (sy + 36) + '" class="zora-apf-sub mono">' + esc(grpSub || (grpStas.length + (en ? ' clients' : ' 终端'))) + '</text>' +
-							'<text x="' + (sx + sw - 12) + '" y="' + (sy + sh / 2 + 4) + '" text-anchor="middle" class="zora-apf-chev" fill="' + col + '">' + (isSel ? '▾' : '▸') + '</text>' +
+						'<g class="zora-apf-node is-sta is-band' + (isExp ? ' is-selected' : '') + '" role="button" tabindex="0" aria-expanded="' + (isExp ? 'true' : 'false') + '" data-ap-flow-ap="' + esc(ap.id) + '" data-ap-flow-band="' + esc(bandName) + '" style="cursor:pointer;">' +
+							'<rect x="' + bx + '" y="' + by + '" width="' + bw + '" height="' + bh + '" rx="10" stroke-opacity="' + (isExp ? '0.95' : '0.55') + '"' + (isExp ? (' stroke="' + col + '"') : '') + '/>' +
+							'<text x="' + (bx + 10) + '" y="' + (by + 20) + '" class="zora-apf-sta-name" fill="' + col + '">' + esc(trunc(bandName + (radMatch.ssid ? (' · ' + radMatch.ssid) : ''), 18)) + '</text>' +
+							'<text x="' + (bx + 10) + '" y="' + (by + 37) + '" class="zora-apf-sub mono">' + esc(grpSub || (grpStas.length + (en ? ' clients' : ' 终端'))) + '</text>' +
+							'<text x="' + (bx + bw - 12) + '" y="' + (by + bh / 2 + 4) + '" text-anchor="middle" class="zora-apf-chev" fill="' + col + '">' + (isExp ? '▾' : '▸') + '</text>' +
 						'</g>'
 					);
-				});
-			} else {
-				apStas.forEach(function(st) {
-					var idx = staSlot++, cy = padY + (staSpan / totalSta) * (idx + 0.5), sy = cy - sh / 2;
-					var sx1 = ax + aw, sy1 = ay + ah / 2, sx2 = sx, sy2 = cy, scx = (sx1 + sx2) / 2;
-					var col = bandColorHex(st.band), mloOn = hasRealMlo(st.mlo);
-					var mbps = Number(st.txrate_mbps || st.rxrate_mbps || 0);
-					var swLine = Math.max(1.4, Math.min(3.4, mbps > 0 ? (1.2 + Math.log10(mbps + 10) * 0.55) : 1.6));
-					var edgeLbl = [st.band || '', mloOn ? 'MLO' : ''].filter(Boolean).join(' · ');
-					var lblY = sy2 < sy1 ? (sy2 - 10) : (sy2 > sy1 ? (sy2 + 17) : (sy2 - 10));
-					paths.push(
-						'<path class="zora-apf-edge is-wifi' + (mloOn ? ' is-mlo' : '') + '" d="M' + sx1 + ',' + sy1 + ' C' + scx + ',' + sy1 + ' ' + scx + ',' + sy2 + ' ' + sx2 + ',' + sy2 + '" stroke="' + col + '" stroke-width="' + swLine.toFixed(2) + '"/>' +
-						'<circle cx="' + sx2 + '" cy="' + sy2 + '" r="3" fill="' + col + '"/>' +
-						(edgeLbl ? ('<text x="' + (sx2 - 10) + '" y="' + lblY.toFixed(1) + '" text-anchor="end" class="zora-apf-edge-lbl mono" fill="' + col + '">' + esc(edgeLbl) + '</text>') : '')
-					);
-					var cli = lookupClient(ov, st.mac);
-					var nameTxt = trunc((cli && cli.name) ? cli.name : (st.mac || '—'), 18);
-					var gen = fmtMode(st.mode);
-					var rateTxt = st.txrate || (st.txrate_mbps ? (Math.round(st.txrate_mbps) + 'M') : '');
-					var sigTxt = (st.rssi != null && isFinite(Number(st.rssi))) ? (Math.round(Number(st.rssi)) + 'dBm') : (st.snr != null ? ('SNR ' + Math.round(Number(st.snr))) : '');
-					var subTxt = [gen, sigTxt, rateTxt].filter(Boolean).join(' · ');
-					var clickAttrs = (cli && (cli.ip || cli.mac))
-						? (' data-ap-open-ip="' + esc(cli.ip || '') + '" data-ap-open-mac="' + esc(cli.mac || st.mac || '') + '" style="cursor:pointer;"')
-						: '';
-					nodes.push(
-						'<g class="zora-apf-node is-sta' + (cli ? ' is-linked' : '') + '"' + clickAttrs + '>' +
-							'<rect x="' + sx + '" y="' + sy + '" width="' + sw + '" height="' + sh + '" rx="10" stroke-opacity="0.45"/>' +
-							'<text x="' + (sx + 10) + '" y="' + (sy + 18) + '" class="zora-apf-sta-name' + (cli && cli.name ? '' : ' mono') + '">' + esc(nameTxt) + '</text>' +
-							'<text x="' + (sx + 10) + '" y="' + (sy + 33) + '" class="zora-apf-sub mono">' + esc(subTxt || '—') + '</text>' +
-						'</g>'
-					);
-				});
-			}
+					if (isExp) {
+						grpStas.forEach(function(st, si) {
+							var sySta = it.slotTop + si * (ch + cGap);
+							drawClientNode(st, cxCol, sySta, bx + bw, it.cy, false);
+						});
+					}
+				} else {
+					drawClientNode(it.st, bx, it.cy - ch / 2, ax + aw, lay.cy, true);
+				}
+			});
 		});
 
-		var detailHtml = '';
-		if (selDetail && selDetail.stas.length) {
-			var detTitle = (selDetail.ap.name || selDetail.ap.id) + ' · ' + selDetail.band + (selDetail.radio && selDetail.radio.ssid ? (' (' + selDetail.radio.ssid + ')') : '');
-			detailHtml = '<div class="zora-apf-detail">' +
-				'<div class="zora-apf-detail-head">' +
-					'<span class="zora-apf-detail-title"><i style="background:' + selDetail.color + '"></i>' + esc(detTitle) + ' <span class="mono tabular zora-muted-note">(' + selDetail.stas.length + ')</span></span>' +
-					'<button type="button" class="zora-apf-detail-close" data-ap-flow-close="1" aria-label="' + esc(en ? 'Close' : '收起') + '">×</button>' +
-				'</div>' +
-				'<div class="zora-apf-detail-list zora-ap-sta-list">' +
-					selDetail.stas.map(function(st) { return renderStaRowHtml(ov, st, en); }).join('') +
-				'</div>' +
+		// Store natural graph bounds for fit/pan/zoom controller.
+		host._apsFlowBounds = { w: W, h: H };
+
+		var zoomHud =
+			'<div class="zora-apf-hud" role="group" aria-label="' + esc(en ? 'Zoom controls' : '画布缩放') + '">' +
+				'<button type="button" class="zora-apf-hud-btn" data-ap-zoom="out" title="' + esc(en ? 'Zoom out' : '缩小') + '">−</button>' +
+				'<span class="zora-apf-hud-pct mono tabular" data-ap-zoom-pct="1">100%</span>' +
+				'<button type="button" class="zora-apf-hud-btn" data-ap-zoom="in" title="' + esc(en ? 'Zoom in' : '放大') + '">+</button>' +
+				'<button type="button" class="zora-apf-hud-btn is-fit" data-ap-zoom="fit" title="' + esc(en ? 'Fit view' : '适应画布') + '">' + esc(en ? 'Fit' : '适应') + '</button>' +
 			'</div>';
-		}
 
 		var legend =
 			'<div class="zora-apf-legend">' +
 				'<span><i style="background:#A78BFA"></i>6GHz</span>' +
 				'<span><i style="background:#60A5FA"></i>5GHz</span>' +
 				'<span><i style="background:#34D399"></i>2.4GHz</span>' +
-				'<span class="zora-apf-legend-dash">' + esc(useGrouped ? (en ? 'Click band to view clients' : '点击频段查看终端') : (en ? 'Bold = MLO · width ∝ rate' : '粗线 = MLO · 线宽按速率缩放')) + '</span>' +
+				'<span class="zora-apf-legend-dash">' + esc(useGrouped ? (en ? 'Click band to expand · Drag / scroll' : '点击频段图内展开 · 拖动 / 滚轮缩放') : (en ? 'Drag / scroll to zoom · Width ∝ rate' : '拖动 / 滚轮缩放 · 线宽按速率缩放')) + '</span>' +
 				(fixtureMode ? ('<button type="button" class="btn-ghost is-xs is-bare zora-ap-demo-link" data-ap-goto-cfg="1">' + esc(en ? 'Demo · Setup →' : '演示 · 去配置 →') + '</button>') : '') +
 			'</div>';
+
 		return '<div class="zora-apf-wrap">' +
-			'<svg class="zora-apf-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="' + esc(en ? 'AP Wireless Flow Diagram' : 'AP 无线网络流向图') + '">' +
-				paths.join('') + nodes.join('') +
-			'</svg>' + detailHtml + legend +
+			'<div class="zora-apf-stage" data-ap-flow-stage="1">' +
+				zoomHud +
+				'<svg class="zora-apf-svg" data-ap-flow-svg="1" width="100%" height="100%" role="img" aria-label="' + esc(en ? 'AP Wireless Flow Diagram' : 'AP 无线网络流向图') + '">' +
+					'<g class="zora-apf-vp" data-ap-flow-vp="1">' +
+						paths.join('') + nodes.join('') +
+					'</g>' +
+				'</svg>' +
+			'</div>' +
+			legend +
 		'</div>';
+	},
+
+	_mountFlowViewport: function(host, box, forceFit) {
+		var stage = box.querySelector('[data-ap-flow-stage]');
+		var vp = box.querySelector('[data-ap-flow-vp]');
+		var pctEl = box.querySelector('[data-ap-zoom-pct]');
+		var bounds = host._apsFlowBounds || { w: 580, h: 260 };
+		if (!stage || !vp) return;
+
+		var apply = function() {
+			var v = host._apsFlowView || { x: 0, y: 0, s: 1 };
+			vp.setAttribute('transform', 'translate(' + v.x.toFixed(1) + ',' + v.y.toFixed(1) + ') scale(' + v.s.toFixed(3) + ')');
+			if (pctEl) pctEl.textContent = Math.round(v.s * 100) + '%';
+		};
+		var computeFit = function() {
+			var rect = stage.getBoundingClientRect();
+			var sw = Math.max(200, rect.width || 560);
+			var sh = Math.max(180, rect.height || 300);
+			var s = Math.min(sw / bounds.w, sh / bounds.h, 1.35);
+			s = Math.max(0.32, s * 0.96);
+			return { x: (sw - bounds.w * s) / 2, y: (sh - bounds.h * s) / 2, s: s };
+		};
+		var zoomAt = function(factor, cx, cy) {
+			var v = host._apsFlowView || computeFit();
+			var nextS = Math.max(0.32, Math.min(3.0, v.s * factor));
+			var ratio = nextS / v.s;
+			host._apsFlowView = { x: cx - (cx - v.x) * ratio, y: cy - (cy - v.y) * ratio, s: nextS };
+			apply();
+		};
+		host._apsFlowFit = function() { host._apsFlowView = computeFit(); apply(); };
+		host._apsFlowZoomBtn = function(dir) {
+			var rect = stage.getBoundingClientRect();
+			var cx = (rect.width || 560) / 2, cy = (rect.height || 300) / 2;
+			if (dir === 'fit') host._apsFlowFit();
+			else zoomAt(dir === 'in' ? 1.25 : 0.8, cx, cy);
+		};
+
+		if (forceFit || !host._apsFlowView) {
+			host._apsFlowView = computeFit();
+			// Re-fit next frame if the card just transitioned into view.
+			if (!stage.getBoundingClientRect().width && typeof requestAnimationFrame === 'function') {
+				requestAnimationFrame(function() { if (stage.isConnected) host._apsFlowFit(); });
+			}
+		}
+		apply();
+
+		if (stage._zoraPanBound) return;
+		stage._zoraPanBound = true;
+		var dragging = false, moved = false, startX = 0, startY = 0, origX = 0, origY = 0, activePtr = null;
+		var touches = {};
+		var pinchDist = 0;
+
+		stage.addEventListener('wheel', function(ev) {
+			ev.preventDefault();
+			var rect = stage.getBoundingClientRect();
+			var cx = ev.clientX - rect.left, cy = ev.clientY - rect.top;
+			var factor = ev.deltaY < 0 ? 1.14 : (1 / 1.14);
+			zoomAt(factor, cx, cy);
+		}, { passive: false });
+
+		stage.addEventListener('dblclick', function(ev) {
+			if (ev.target && ev.target.closest && ev.target.closest('[data-ap-flow-band], [data-ap-open-ip], [data-ap-open-mac], [data-ap-zoom]')) return;
+			host._apsFlowFit();
+		});
+
+		stage.addEventListener('pointerdown', function(ev) {
+			if (ev.button && ev.button !== 0) return;
+			if (ev.target && ev.target.closest && ev.target.closest('[data-ap-zoom]')) return;
+			touches[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+			var tKeys = Object.keys(touches);
+			if (tKeys.length === 2) {
+				var a = touches[tKeys[0]], b = touches[tKeys[1]];
+				pinchDist = Math.hypot(b.x - a.x, b.y - a.y);
+				dragging = false;
+				return;
+			}
+			activePtr = ev.pointerId;
+			dragging = true;
+			moved = false;
+			startX = ev.clientX;
+			startY = ev.clientY;
+			var v = host._apsFlowView || computeFit();
+			origX = v.x; origY = v.y;
+		});
+
+		stage.addEventListener('pointermove', function(ev) {
+			if (touches[ev.pointerId]) touches[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+			var tKeys = Object.keys(touches);
+			if (tKeys.length === 2) {
+				var a = touches[tKeys[0]], b = touches[tKeys[1]];
+				var d = Math.hypot(b.x - a.x, b.y - a.y);
+				if (pinchDist > 10 && d > 10) {
+					var rect = stage.getBoundingClientRect();
+					var mx = (a.x + b.x) / 2 - rect.left, my = (a.y + b.y) / 2 - rect.top;
+					zoomAt(d / pinchDist, mx, my);
+					pinchDist = d;
+				}
+				return;
+			}
+			if (!dragging || ev.pointerId !== activePtr) return;
+			var dx = ev.clientX - startX, dy = ev.clientY - startY;
+			if (!moved && Math.hypot(dx, dy) > 5) {
+				moved = true;
+				stage.classList.add('is-dragging');
+				try { stage.setPointerCapture(ev.pointerId); } catch (e) {}
+			}
+			if (moved) {
+				var v = host._apsFlowView || computeFit();
+				host._apsFlowView = { x: origX + dx, y: origY + dy, s: v.s };
+				apply();
+			}
+		});
+
+		var endPtr = function(ev) {
+			delete touches[ev.pointerId];
+			if (Object.keys(touches).length < 2) pinchDist = 0;
+			if (ev.pointerId === activePtr) {
+				if (moved) host._apsFlowJustDragged = Date.now();
+				dragging = false;
+				activePtr = null;
+				stage.classList.remove('is-dragging');
+				try { stage.releasePointerCapture(ev.pointerId); } catch (e) {}
+			}
+		};
+		stage.addEventListener('pointerup', endPtr);
+		stage.addEventListener('pointercancel', endPtr);
 	},
 
 	renderCard: function(host) {
@@ -498,17 +684,24 @@ return baseclass.extend({
 				var apId = node.getAttribute('data-ap-flow-ap') || '';
 				var band = node.getAttribute('data-ap-flow-band') || '';
 				if (!apId || !band) return;
-				var cur = host._apsFlowSelected;
-				if (cur && cur.apId === apId && cur.band === band) host._apsFlowSelected = null;
-				else host._apsFlowSelected = { apId: apId, band: band };
+				if (!host._apsFlowExpanded) host._apsFlowExpanded = {};
+				var key = apId + '|' + band;
+				host._apsFlowExpanded[key] = !host._apsFlowExpanded[key];
+				host._apsFlowForceFit = true;
 				self.renderCard(host);
 			};
 			box.addEventListener('click', function(ev) {
 				var t = ev.target;
 				if (!t || !t.closest) return;
+				var zoomBtn = t.closest('[data-ap-zoom]');
+				if (zoomBtn) {
+					if (typeof host._apsFlowZoomBtn === 'function') host._apsFlowZoomBtn(zoomBtn.getAttribute('data-ap-zoom'));
+					return;
+				}
+				// Ignore synthetic click right after dragging the pan/zoom canvas.
+				if (host._apsFlowJustDragged && (Date.now() - host._apsFlowJustDragged) < 220) return;
 				var bandNode = t.closest('[data-ap-flow-band]');
 				if (bandNode) { handleFlowSelect(bandNode); return; }
-				if (t.closest('[data-ap-flow-close]')) { host._apsFlowSelected = null; self.renderCard(host); return; }
 				var fb = t.closest('[data-ap-filter]');
 				if (fb) { host._apsBandFilter = fb.getAttribute('data-ap-filter') || 'all'; self.renderCard(host); return; }
 				var togBtn = t.closest('[data-ap-toggle-stas]');
@@ -549,6 +742,9 @@ return baseclass.extend({
 		}
 		if (viewMode === 'flow') {
 			box.innerHTML = this._renderFlowSvg(host, ov, aps, health, radios, stations, en, d.fixtureMode);
+			var fitNow = !!host._apsFlowForceFit;
+			host._apsFlowForceFit = false;
+			this._mountFlowViewport(host, box, fitNow);
 			return;
 		}
 		var activeFilter = String(host._apsBandFilter || 'all');
