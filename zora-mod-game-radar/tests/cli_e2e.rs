@@ -128,6 +128,7 @@ fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
             assert_eq!(version, "0.1.0");
             assert_eq!(kind.as_str(), "l2");
             assert!(read_actions.contains(&"live".to_string()));
+            assert!(read_actions.contains(&"ui_schema".to_string()));
             assert!(write_actions.contains(&"config_set".to_string()));
         }
         other => panic!("unexpected hello response: {other:?}"),
@@ -228,6 +229,42 @@ fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
             assert!(data["items"].is_array());
         }
         other => panic!("unexpected sessions_list: {other:?}"),
+    }
+
+    let ui_schema = exchange(
+        &mut client,
+        &WireRequest::Read {
+            action: "ui_schema".into(),
+            params: json!({}),
+        },
+    )
+    .expect("ui_schema");
+    match ui_schema {
+        WireResponse::Read { data } => {
+            assert_eq!(data["ok"], json!(true));
+            assert_eq!(data["schema_version"], json!(1));
+            assert_eq!(data["module_id"], json!("zora.game.radar"));
+            assert_eq!(data["poll_sec"], json!(3));
+            assert_eq!(data["card"]["widget_id"], json!("game_radar"));
+            assert_eq!(data["card"]["def_w"], json!(4));
+            assert_eq!(data["card"]["def_h"], json!(2));
+            let blocks = data["card"]["blocks"].as_array().expect("card.blocks");
+            assert!(blocks.len() >= 2);
+            assert_eq!(blocks[0]["type"], json!("kpi"));
+            assert_eq!(blocks[0]["items"].as_array().unwrap().len(), 3);
+            let fields = data["config"]["fields"].as_array().expect("config.fields");
+            assert_eq!(fields.len(), 4);
+            assert_eq!(fields[3]["placeholder"], json!("auto (pppoe-wan)"));
+            let sections = data["config"]["sections"]
+                .as_array()
+                .expect("config.sections");
+            assert_eq!(sections.len(), 2);
+            assert_eq!(
+                sections[1]["header_action"]["action"],
+                json!("sessions_clear")
+            );
+        }
+        other => panic!("unexpected ui_schema: {other:?}"),
     }
 
     // 4. Write action: config_set

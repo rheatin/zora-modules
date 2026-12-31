@@ -1,6 +1,6 @@
 //! Zora L2 local hot-loadable mobile game UDP radar module (`zora.game.radar`).
 //!
-//! Read actions: `status`, `live`, `config_get`, `learned_list`, `sessions_list`.
+//! Read actions: `status`, `live`, `config_get`, `learned_list`, `sessions_list`, `ui_schema`.
 //! Write actions: `config_set`, `learned_label`, `learned_exclude`,
 //! `learned_delete`, `sessions_clear`.
 //!
@@ -221,6 +221,61 @@ fn write_json_atomic<T: Serialize>(
     Ok(())
 }
 
+fn fmt_count(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.2}M", n as f64 / 1_000_000.0)
+    } else if n >= 10_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn fmt_bytes(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1_048_576 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else if n < 1_073_741_824 {
+        format!("{:.2} MB", n as f64 / 1_048_576.0)
+    } else {
+        format!("{:.2} GB", n as f64 / 1_073_741_824.0)
+    }
+}
+
+fn fmt_mb(n: u64) -> String {
+    if n == 0 {
+        "0.00 MB".to_string()
+    } else if n < 10_240 {
+        fmt_bytes(n)
+    } else {
+        format!("{:.2} MB", n as f64 / 1_048_576.0)
+    }
+}
+
+fn fmt_duration(sec: u64) -> String {
+    let h = sec / 3600;
+    let m = (sec % 3600) / 60;
+    let r = sec % 60;
+    if h > 0 {
+        format!("{h}h {m}m")
+    } else if m > 0 {
+        format!("{m}m {r}s")
+    } else {
+        format!("{r}s")
+    }
+}
+
+fn fmt_port_range(min_p: u16, max_p: u16) -> String {
+    if min_p == 0 {
+        "—".to_string()
+    } else if max_p == 0 || max_p == min_p {
+        format!(":{min_p}")
+    } else {
+        format!(":{min_p}–{max_p}")
+    }
+}
+
 struct SharedState {
     storage_dir: PathBuf,
     confined: ConfinedDir,
@@ -271,6 +326,345 @@ impl SharedState {
             "wan_iface": self.config.wan_iface,
             "resolved_wan_iface": self.resolved_wan_iface,
             "target_ips": self.config.target_ips,
+        })
+    }
+
+    fn action_ui_schema(
+        &self,
+        now_mono: u64,
+        nft_status: &str,
+        ef_packets: u64,
+        ef_bytes: u64,
+    ) -> Value {
+        let active_flows = self.engine.active_flow_views(now_mono);
+        let active_cnt = active_flows.len();
+        let learned = self.engine.learned_sorted();
+        let sessions = self.engine.sessions();
+        let recent_top3 = self.engine.recent_sessions(3);
+        let cfg = &self.config;
+
+        let status_pill = if active_cnt > 0 {
+            json!({
+                "text": {
+                    "zh": format!("对局中 · {active_cnt} 流"),
+                    "en": format!("In Match · {active_cnt}"),
+                },
+                "tone": "ok",
+            })
+        } else if !cfg.enabled {
+            json!({
+                "text": { "zh": "已停用", "en": "Paused" },
+                "tone": "muted",
+            })
+        } else if !cfg.auto_tag_ef {
+            json!({
+                "text": { "zh": "仅监测", "en": "Monitor Only" },
+                "tone": "muted",
+            })
+        } else if nft_status == "active" {
+            json!({
+                "text": { "zh": "EF 守护中", "en": "EF Ready" },
+                "tone": "ok",
+            })
+        } else if nft_status == "unavailable" {
+            json!({
+                "text": { "zh": "EF 不可用", "en": "EF N/A" },
+                "tone": "warn",
+            })
+        } else {
+            json!({
+                "text": { "zh": "待命中", "en": "Standby" },
+                "tone": "muted",
+            })
+        };
+
+        let mut ef_kpi = json!({
+            "label": { "zh": "EF 命中", "en": "EF Hits" },
+            "value": fmt_count(ef_packets),
+            "sub": fmt_bytes(ef_bytes),
+        });
+        if ef_packets > 0 {
+            ef_kpi["tone"] = json!("ok");
+        }
+
+        let kpi_block = json!({
+            "type": "kpi",
+            "items": [
+                ef_kpi,
+                {
+                    "label": { "zh": "已学习", "en": "Learned" },
+                    "value": fmt_count(learned.len() as u64),
+                    "sub": { "zh": "网段", "en": "subnets" },
+                },
+                {
+                    "label": { "zh": "近期对局", "en": "Matches" },
+                    "value": fmt_count(sessions.len() as u64),
+                    "sub": { "zh": "局", "en": "sessions" },
+                },
+            ],
+        });
+
+        let mut blocks = vec![kpi_block];
+
+        if !active_flows.is_empty() {
+            let flow_items: Vec<Value> = active_flows
+                .iter()
+                .map(|f| {
+                    let mut badges = Vec::new();
+                    if f.ef_tagged {
+                        badges.push(json!({ "text": "EF", "tone": "ok" }));
+                    }
+                    if f.fast_path {
+                        badges.push(json!({
+                            "text": { "zh": "秒命中", "en": "Fast" },
+                            "tone": "ok",
+                        }));
+                    }
+                    if f.is_sibling {
+                        badges.push(json!({
+                            "text": { "zh": "备用", "en": "Backup" },
+                            "tone": "accent",
+                        }));
+                    }
+                    let lbl = f.label.trim();
+                    if !lbl.is_empty() {
+                        badges.push(json!({ "text": lbl, "tone": "muted" }));
+                    }
+                    json!({
+                        "title": format!("{} → {}:{}", f.src_ip, f.dst_ip, f.dport),
+                        "meta": format!(
+                            "{:.1}/{:.1} pps · {:.0}/{:.0} B",
+                            f.tx_pps, f.rx_pps, f.tx_avg, f.rx_avg
+                        ),
+                        "badges": badges,
+                        "inspect_ip": f.src_ip,
+                    })
+                })
+                .collect();
+
+            blocks.push(json!({
+                "type": "list",
+                "title": { "zh": "活跃对局流", "en": "Active Match Flows" },
+                "items": flow_items,
+            }));
+        }
+
+        let recent_card_items: Vec<Value> = recent_top3
+            .iter()
+            .map(|s| {
+                let lbl = s.label.trim();
+                let title = if !lbl.is_empty() {
+                    lbl.to_string()
+                } else {
+                    format!("{}:{}", s.dst_ip, s.dport)
+                };
+                let peak_pps = s.peak_tx_pps.max(s.peak_rx_pps);
+                let total_bytes = s.tx_bytes.saturating_add(s.rx_bytes);
+                let mut badges = Vec::new();
+                if s.ef_tagged {
+                    badges.push(json!({ "text": "EF", "tone": "ok" }));
+                }
+                if s.sibling_count > 0 {
+                    badges.push(json!({
+                        "text": format!("+{}", s.sibling_count),
+                        "tone": "accent",
+                    }));
+                }
+                json!({
+                    "title": title,
+                    "meta": format!(
+                        "{} · {:.0} pps · {}",
+                        fmt_duration(s.duration_s),
+                        peak_pps,
+                        fmt_mb(total_bytes)
+                    ),
+                    "badges": badges,
+                    "inspect_ip": s.src_ip,
+                })
+            })
+            .collect();
+
+        blocks.push(json!({
+            "type": "list",
+            "title": { "zh": "最近对局", "en": "Recent Matches" },
+            "empty": {
+                "zh": format!("等待手游直连对局流… · 出口 {}", self.resolved_wan_iface),
+                "en": format!("Waiting for mobile game UDP flows… · egress {}", self.resolved_wan_iface),
+            },
+            "items": recent_card_items,
+        }));
+
+        let learned_items: Vec<Value> = learned
+            .iter()
+            .map(|it| {
+                let mut badges = Vec::new();
+                let lbl = it.label.trim();
+                if !lbl.is_empty() {
+                    badges.push(json!({ "text": lbl, "tone": "accent" }));
+                }
+                if it.excluded {
+                    badges.push(json!({
+                        "text": { "zh": "已排除", "en": "Excluded" },
+                        "tone": "warn",
+                    }));
+                }
+                let toggle_action = if it.excluded {
+                    json!({
+                        "label": { "zh": "恢复", "en": "Restore" },
+                        "action": "learned_exclude",
+                        "params": { "id": it.id, "excluded": false },
+                        "tone": "ok",
+                    })
+                } else {
+                    json!({
+                        "label": { "zh": "排除", "en": "Exclude" },
+                        "action": "learned_exclude",
+                        "params": { "id": it.id, "excluded": true },
+                        "tone": "muted",
+                    })
+                };
+                json!({
+                    "title": format!("{}{}", it.subnet, fmt_port_range(it.port_min, it.port_max)),
+                    "meta": format!(
+                        "{}× · TX/RX {:.0}/{:.0} B",
+                        it.hits, it.sample_tx_avg, it.sample_rx_avg
+                    ),
+                    "badges": badges,
+                    "actions": [
+                        toggle_action,
+                        {
+                            "label": { "zh": "删除", "en": "Delete" },
+                            "action": "learned_delete",
+                            "params": { "id": it.id },
+                            "tone": "danger",
+                            "confirm": true,
+                        },
+                    ],
+                })
+            })
+            .collect();
+
+        let history_items: Vec<Value> = sessions
+            .iter()
+            .map(|s| {
+                let total_bytes = s.tx_bytes.saturating_add(s.rx_bytes);
+                let mut badges = Vec::new();
+                let lbl = s.label.trim();
+                if !lbl.is_empty() {
+                    badges.push(json!({ "text": lbl, "tone": "muted" }));
+                } else if !s.dst_subnet.is_empty() {
+                    badges.push(json!({ "text": s.dst_subnet, "tone": "muted" }));
+                }
+                if s.ef_tagged {
+                    badges.push(json!({ "text": "EF", "tone": "ok" }));
+                }
+                if s.sibling_count > 0 {
+                    badges.push(json!({
+                        "text": format!("+{}", s.sibling_count),
+                        "tone": "accent",
+                    }));
+                }
+                json!({
+                    "title": format!("{} → {}:{}", s.src_ip, s.dst_ip, s.dport),
+                    "meta": format!(
+                        "{} · {:.0}/{:.0} pps · {}",
+                        fmt_duration(s.duration_s),
+                        s.peak_tx_pps,
+                        s.peak_rx_pps,
+                        fmt_mb(total_bytes)
+                    ),
+                    "badges": badges,
+                    "inspect_ip": s.src_ip,
+                })
+            })
+            .collect();
+
+        json!({
+            "ok": true,
+            "schema_version": 1,
+            "module_id": MODULE_ID,
+            "title": { "zh": "游戏", "en": "Gaming" },
+            "badge": "L2 · Game Radar",
+            "description": {
+                "zh": "手游直连对局自动识别、服务器学习与精准 EF 加标",
+                "en": "Auto-detect mobile game UDP match flows, server learning, and surgical EF tagging",
+            },
+            "poll_sec": 3,
+            "card": {
+                "widget_id": "game_radar",
+                "def_w": 4,
+                "def_h": 2,
+                "status_pill": status_pill,
+                "blocks": blocks,
+            },
+            "config": {
+                "read_action": "ui_schema",
+                "write_action": "config_set",
+                "submit_label": { "zh": "保存配置", "en": "Save Settings" },
+                "fields": [
+                    {
+                        "key": "enabled",
+                        "type": "bool",
+                        "label": { "zh": "启用监测", "en": "Enable Monitor" },
+                        "value": cfg.enabled,
+                    },
+                    {
+                        "key": "auto_tag_ef",
+                        "type": "bool",
+                        "label": { "zh": "精准单流 EF 加标", "en": "Surgical EF DSCP Tagging" },
+                        "help": {
+                            "zh": "仅将识别出的手游对局五元组写入 inet zora_game_radar，进入 qosmate 1:11 最高优队列",
+                            "en": "Writes detected game flows into inet zora_game_radar -> qosmate 1:11 queue",
+                        },
+                        "value": cfg.auto_tag_ef,
+                    },
+                    {
+                        "key": "target_ips",
+                        "type": "list_ip",
+                        "label": { "zh": "监听终端 IP", "en": "Target Client IPs" },
+                        "placeholder": "192.168.1.103",
+                        "help": {
+                            "zh": "留空监测全部局域网设备，多个 IP 用逗号分隔",
+                            "en": "Leave blank for all LAN devices; comma-separated IPv4s",
+                        },
+                        "value": cfg.target_ips,
+                    },
+                    {
+                        "key": "wan_iface",
+                        "type": "text",
+                        "label": { "zh": "WAN 出口接口", "en": "WAN Egress Interface" },
+                        "placeholder": format!("auto ({})", self.resolved_wan_iface),
+                        "value": cfg.wan_iface,
+                    },
+                ],
+                "sections": [
+                    {
+                        "type": "list",
+                        "title": { "zh": "已学习对局特征", "en": "Learned Game Servers" },
+                        "empty": {
+                            "zh": "完成一局 30 秒以上的对局后自动沉淀",
+                            "en": "Populated automatically after matches >= 30s",
+                        },
+                        "items": learned_items,
+                    },
+                    {
+                        "type": "list",
+                        "title": { "zh": "最近对局记录", "en": "Recent Matches" },
+                        "header_action": {
+                            "label": { "zh": "清空记录", "en": "Clear" },
+                            "action": "sessions_clear",
+                            "params": {},
+                            "tone": "danger",
+                            "confirm": true,
+                        },
+                        "empty": {
+                            "zh": "暂无最近对局记录",
+                            "en": "No recent match sessions",
+                        },
+                        "items": history_items,
+                    },
+                ],
+            },
         })
     }
 }
@@ -571,6 +965,16 @@ impl GameRadarModule {
                     "ok": true,
                     "items": guard.engine.sessions(),
                 }))
+            }
+            "ui_schema" => {
+                let (nft_status, ef_packets, ef_bytes) = {
+                    let mut nft_guard = self.nft.lock().unwrap_or_else(|e| e.into_inner());
+                    let (pkts, bytes) = nft_guard.refresh_counters(now_mono, COUNTER_RPC_MIN_MS);
+                    (nft_guard.status().as_str(), pkts, bytes)
+                };
+                let mut guard = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                guard.requests = guard.requests.saturating_add(1);
+                Ok(guard.action_ui_schema(now_mono, nft_status, ef_packets, ef_bytes))
             }
             _ => Err(ModuleError::eacces(format!(
                 "unsupported read action '{action}'"
@@ -1065,7 +1469,14 @@ mod tests {
         assert_eq!(manifest.display_name.as_deref(), Some("Game Radar"));
         assert_eq!(
             manifest.read_actions,
-            vec!["status", "live", "config_get", "learned_list", "sessions_list"]
+            vec![
+                "status",
+                "live",
+                "config_get",
+                "learned_list",
+                "sessions_list",
+                "ui_schema"
+            ]
         );
         assert_eq!(
             manifest.write_actions,
@@ -1270,6 +1681,256 @@ mod tests {
             },
         );
         assert_eq!(acl_err.error_code(), Some(ErrorCode::Eacces));
+
+        module.stop(&ctx).expect("stop");
+    }
+
+    #[test]
+    fn ui_schema_v1_contract_covers_idle_active_and_config_sections() {
+        let td = TempRoot::new("ui_schema");
+        let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let data_dir = td.0.join("zora.game.radar/data");
+
+        let storage = resolve_storage_dir(&data_dir).unwrap();
+        let confined = ConfinedDir::open(&storage).unwrap();
+        write_json_atomic(
+            &confined,
+            &storage,
+            LEARNED_FILE,
+            LEARNED_TMP,
+            &json!({
+                "items": [{
+                    "id": "60-29-247-0_50508",
+                    "subnet": "60.29.247.0/24",
+                    "port_min": 50508,
+                    "port_max": 50510,
+                    "label": "Honor of Kings",
+                    "excluded": false,
+                    "hits": 4,
+                    "first_seen": 1700000000,
+                    "last_seen": 1700000500,
+                    "sample_tx_avg": 88.0,
+                    "sample_rx_avg": 180.0
+                }]
+            }),
+            MAX_DATA_BYTES,
+        )
+        .unwrap();
+        write_json_atomic(
+            &confined,
+            &storage,
+            SESSIONS_FILE,
+            SESSIONS_TMP,
+            &json!({
+                "items": [{
+                    "id": "sess_1700000000_1",
+                    "src_ip": "192.168.1.105",
+                    "dst_ip": "60.29.247.15",
+                    "dst_subnet": "60.29.247.0/24",
+                    "dport": 50508,
+                    "label": "Honor of Kings",
+                    "started_at": 1700000000,
+                    "ended_at": 1700000600,
+                    "duration_s": 600,
+                    "peak_tx_pps": 28.0,
+                    "peak_rx_pps": 32.0,
+                    "tx_avg": 88.0,
+                    "rx_avg": 180.0,
+                    "tx_packets": 12000,
+                    "rx_packets": 14000,
+                    "tx_bytes": 1056000,
+                    "rx_bytes": 2520000,
+                    "sibling_count": 1,
+                    "ef_tagged": true
+                }]
+            }),
+            MAX_DATA_BYTES,
+        )
+        .unwrap();
+
+        let cfg = GameRadarConfig::new(&data_dir).with_fixture_dir(&fixture_dir);
+        let mut module = GameRadarModule::new(cfg);
+        let ctx = ModuleContext::new(&data_dir, MODULE_ID);
+        module.start(&ctx).expect("start");
+
+        // 1. Read ui_schema in default idle fixture state
+        let resp = handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "ui_schema".into(),
+                params: json!({}),
+            },
+        );
+        let data = match resp {
+            WireResponse::Read { data } => data,
+            other => panic!("unexpected ui_schema response: {other:?}"),
+        };
+
+        assert_eq!(data["schema_version"], json!(1));
+        assert_eq!(data["module_id"], json!("zora.game.radar"));
+        assert_eq!(data["title"], json!({ "zh": "游戏", "en": "Gaming" }));
+        assert_eq!(data["badge"], json!("L2 · Game Radar"));
+        assert_eq!(data["poll_sec"], json!(3));
+
+        // Card structure & blocks
+        let card = &data["card"];
+        assert_eq!(card["widget_id"], json!("game_radar"));
+        assert_eq!(card["def_w"], json!(4));
+        assert_eq!(card["def_h"], json!(2));
+        let blocks = card["blocks"].as_array().expect("card.blocks array");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], json!("kpi"));
+        let kpis = blocks[0]["items"].as_array().expect("kpi items");
+        assert_eq!(kpis.len(), 3);
+        assert_eq!(kpis[0]["value"], json!("1420"));
+        assert_eq!(kpis[0]["sub"], json!("180.3 KB"));
+        assert_eq!(kpis[0]["tone"], json!("ok"));
+        assert_eq!(kpis[1]["value"], json!("1"));
+        assert_eq!(kpis[2]["value"], json!("1"));
+
+        assert_eq!(blocks[1]["type"], json!("list"));
+        assert_eq!(
+            blocks[1]["title"],
+            json!({ "zh": "最近对局", "en": "Recent Matches" })
+        );
+        assert!(blocks[1]["empty"]["zh"]
+            .as_str()
+            .unwrap()
+            .contains("pppoe-wan"));
+        assert_eq!(blocks[1]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(blocks[1]["items"][0]["title"], json!("Honor of Kings"));
+        assert_eq!(blocks[1]["items"][0]["inspect_ip"], json!("192.168.1.105"));
+
+        // Config fields & sections
+        let config = &data["config"];
+        assert_eq!(config["read_action"], json!("ui_schema"));
+        assert_eq!(config["write_action"], json!("config_set"));
+        let fields = config["fields"].as_array().expect("config.fields array");
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields[0]["key"], json!("enabled"));
+        assert_eq!(fields[0]["type"], json!("bool"));
+        assert_eq!(fields[0]["value"], json!(true));
+        assert_eq!(fields[1]["key"], json!("auto_tag_ef"));
+        assert_eq!(fields[1]["value"], json!(true));
+        assert_eq!(fields[2]["key"], json!("target_ips"));
+        assert_eq!(fields[2]["type"], json!("list_ip"));
+        assert_eq!(fields[2]["value"], json!([]));
+        assert_eq!(fields[3]["key"], json!("wan_iface"));
+        assert_eq!(fields[3]["placeholder"], json!("auto (pppoe-wan)"));
+        assert_eq!(fields[3]["value"], json!("auto"));
+
+        let sections = config["sections"]
+            .as_array()
+            .expect("config.sections array");
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0]["type"], json!("list"));
+        let learned_items = sections[0]["items"].as_array().unwrap();
+        assert_eq!(learned_items.len(), 1);
+        assert_eq!(learned_items[0]["title"], json!("60.29.247.0/24:50508–50510"));
+        let actions = learned_items[0]["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0]["action"], json!("learned_exclude"));
+        assert_eq!(actions[0]["params"]["excluded"], json!(true));
+        assert_eq!(actions[1]["action"], json!("learned_delete"));
+        assert_eq!(actions[1]["confirm"], json!(true));
+
+        assert_eq!(sections[1]["type"], json!("list"));
+        assert_eq!(
+            sections[1]["header_action"]["action"],
+            json!("sessions_clear")
+        );
+        assert_eq!(sections[1]["header_action"]["confirm"], json!(true));
+        assert_eq!(sections[1]["items"].as_array().unwrap().len(), 1);
+
+        // 2. Status pill transitions: monitor-only, disabled, active nft, and active flow
+        {
+            let state_arc = module.ensure_initialized().unwrap();
+            let mut guard = state_arc.lock().unwrap();
+            // Active nft_status when idle & enabled & auto_tag_ef
+            let active_nft_ui = guard.action_ui_schema(0, "active", 0, 0);
+            assert_eq!(
+                active_nft_ui["card"]["status_pill"],
+                json!({
+                    "text": { "zh": "EF 守护中", "en": "EF Ready" },
+                    "tone": "ok",
+                })
+            );
+
+            // Monitor-only (!auto_tag_ef)
+            guard.config.auto_tag_ef = false;
+            let mon_ui = guard.action_ui_schema(0, "disabled", 0, 0);
+            assert_eq!(
+                mon_ui["card"]["status_pill"],
+                json!({
+                    "text": { "zh": "仅监测", "en": "Monitor Only" },
+                    "tone": "muted",
+                })
+            );
+
+            // Disabled (!enabled)
+            guard.config.enabled = false;
+            let off_ui = guard.action_ui_schema(0, "disabled", 0, 0);
+            assert_eq!(
+                off_ui["card"]["status_pill"],
+                json!({
+                    "text": { "zh": "已停用", "en": "Paused" },
+                    "tone": "muted",
+                })
+            );
+
+            // Active flow via learned fast-path promotes immediately on 2nd snapshot
+            guard.config.enabled = true;
+            guard.config.auto_tag_ef = true;
+            let cfg_clone = guard.config.clone();
+            let flow0 = parse_conntrack_udp(
+                "ipv4 2 udp 17 179 src=192.168.1.105 dst=60.29.247.15 sport=54321 dport=50508 \
+                 packets=100 bytes=8800 src=60.29.247.15 dst=112.64.10.20 sport=50508 dport=54321 \
+                 packets=120 bytes=21600 [ASSURED] mark=0 use=2",
+            );
+            let flow1 = parse_conntrack_udp(
+                "ipv4 2 udp 17 179 src=192.168.1.105 dst=60.29.247.15 sport=54321 dport=50508 \
+                 packets=144 bytes=12672 src=60.29.247.15 dst=112.64.10.20 sport=50508 dport=54321 \
+                 packets=172 bytes=30960 [ASSURED] mark=0 use=2",
+            );
+            guard.engine.process_snapshot(&flow0, &cfg_clone, 1000, 1700001000);
+            let out = guard.engine.process_snapshot(&flow1, &cfg_clone, 3000, 1700001002);
+            guard.engine.mark_flows_tagged(&out.flows_to_tag, 3000);
+
+            let live_ui = guard.action_ui_schema(3000, "active", 200, 24000);
+            assert_eq!(
+                live_ui["card"]["status_pill"],
+                json!({
+                    "text": { "zh": "对局中 · 1 流", "en": "In Match · 1" },
+                    "tone": "ok",
+                })
+            );
+            let live_blocks = live_ui["card"]["blocks"].as_array().unwrap();
+            assert_eq!(live_blocks.len(), 3);
+            assert_eq!(
+                live_blocks[1]["title"],
+                json!({ "zh": "活跃对局流", "en": "Active Match Flows" })
+            );
+            let f0 = &live_blocks[1]["items"][0];
+            assert_eq!(f0["title"], json!("192.168.1.105 → 60.29.247.15:50508"));
+            assert_eq!(f0["meta"], json!("22.0/26.0 pps · 88/180 B"));
+            assert_eq!(f0["inspect_ip"], json!("192.168.1.105"));
+            let badges = f0["badges"].as_array().unwrap();
+            assert!(badges.iter().any(|b| b["text"] == json!("EF")));
+            assert!(badges
+                .iter()
+                .any(|b| b["text"] == json!({ "zh": "秒命中", "en": "Fast" })));
+            assert!(badges.iter().any(|b| b["text"] == json!("Honor of Kings")));
+        }
+
+        // 3. ACL enforcement: ui_schema over Write must fail with EACCES
+        let write_ui = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "ui_schema".into(),
+                params: json!({}),
+            },
+        );
+        assert_eq!(write_ui.error_code(), Some(ErrorCode::Eacces));
 
         module.stop(&ctx).expect("stop");
     }

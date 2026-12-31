@@ -6,11 +6,11 @@
   "min_zorad_version": "4.4.0",
   "display_name": "Game Radar",
   "description": "Auto-detect mobile game UDP match flows, learn game servers, and apply surgical EF DSCP tagging",
-  "read_actions": ["status", "live", "config_get", "learned_list", "sessions_list"],
+  "read_actions": ["status", "live", "config_get", "learned_list", "sessions_list", "ui_schema"],
   "write_actions": ["config_set", "learned_label", "learned_exclude", "learned_delete", "sessions_clear"],
   "allowed_paths": ["data"],
   "ui_entry": "ui/index.html",
-  "sha256": "7ff28a1eeb20e7c78f9b97fe1df39a695f03a21d79fa26ccc8bedbf9d78d6ec1",
+  "sha256": "cf24f901e5c309de040950b581c8714bea7ee740b23d275d80aa1cb906ca354a",
   "signature": null,
   "limits": {
     "mem_mb": 32,
