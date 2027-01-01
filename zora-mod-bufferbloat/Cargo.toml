@@ -1,11 +1,18 @@
 [package]
 name = "zora-mod-bufferbloat"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 description = "Zora L2 standalone WAN bufferbloat & loaded-latency test module (Waveform A+-F + Apple RPM)"
 
 [workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
 
 [dependencies]
 libc = "0.2"
