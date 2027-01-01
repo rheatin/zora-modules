@@ -18,16 +18,123 @@ on:
         required: false
         type: string
         default: ""
+      rebuild_all:
+        description: "Force rebuild all modules instead of incremental detection"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   test:
-    name: Test & Clippy (All Modules)
+    name: Test & Clippy
     runs-on: ubuntu-24.04
+    outputs:
+      modules: ${{ steps.detect.outputs.modules }}
+      ap_ssh: ${{ steps.detect.outputs.ap_ssh }}
+      game_boost: ${{ steps.detect.outputs.game_boost }}
+      bufferbloat: ${{ steps.detect.outputs.bufferbloat }}
+      any_module: ${{ steps.detect.outputs.any_module }}
+      is_full_rebuild: ${{ steps.detect.outputs.is_full_rebuild }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed modules
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_VAL: ${{ github.ref }}
+          REBUILD_ALL: ${{ inputs.rebuild_all }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          AP_SSH=false
+          GAME_BOOST=false
+          BUFFERBLOAT=false
+          IS_FULL_REBUILD=false
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REBUILD_ALL" = "true" ]; then
+            IS_FULL_REBUILD=true
+          elif [[ "$GITHUB_REF_VAL" == refs/tags/ap-ssh-v* ]]; then
+            AP_SSH=true
+          elif [[ "$GITHUB_REF_VAL" == refs/tags/game-boost-v* ]]; then
+            GAME_BOOST=true
+          elif [[ "$GITHUB_REF_VAL" == refs/tags/bufferbloat-v* ]]; then
+            BUFFERBLOAT=true
+          elif [[ "$GITHUB_REF_VAL" == refs/tags/* ]]; then
+            IS_FULL_REBUILD=true
+          else
+            CHANGED_FILES=""
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              if [ -n "$PR_BASE_SHA" ] && git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+                CHANGED_FILES="$(git diff --name-only "$PR_BASE_SHA" HEAD)"
+              else
+                IS_FULL_REBUILD=true
+              fi
+            elif [ -n "$PUSH_BEFORE_SHA" ] \
+              && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ] \
+              && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED_FILES="$(git diff --name-only "$PUSH_BEFORE_SHA" "$HEAD_SHA")"
+            else
+              IS_FULL_REBUILD=true
+            fi
+
+            if [ "$IS_FULL_REBUILD" != "true" ] && [ -n "$CHANGED_FILES" ]; then
+              if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(scripts/|\.github/workflows/build-modules\.yml$)'; then
+                IS_FULL_REBUILD=true
+              else
+                if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^zora-mod-ap-ssh/'; then
+                  AP_SSH=true
+                fi
+                if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^zora-mod-game-boost/'; then
+                  GAME_BOOST=true
+                fi
+                if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^zora-mod-bufferbloat/'; then
+                  BUFFERBLOAT=true
+                fi
+              fi
+            fi
+          fi
+
+          if [ "$IS_FULL_REBUILD" = "true" ]; then
+            AP_SSH=true
+            GAME_BOOST=true
+            BUFFERBLOAT=true
+          elif [ "$AP_SSH" = "true" ] && [ "$GAME_BOOST" = "true" ] && [ "$BUFFERBLOAT" = "true" ]; then
+            IS_FULL_REBUILD=true
+          fi
+
+          MODULES=""
+          if [ "$AP_SSH" = "true" ]; then
+            MODULES="${MODULES:+$MODULES }zora-mod-ap-ssh"
+          fi
+          if [ "$GAME_BOOST" = "true" ]; then
+            MODULES="${MODULES:+$MODULES }zora-mod-game-boost"
+          fi
+          if [ "$BUFFERBLOAT" = "true" ]; then
+            MODULES="${MODULES:+$MODULES }zora-mod-bufferbloat"
+          fi
+          ANY_MODULE=false
+          if [ -n "$MODULES" ]; then
+            ANY_MODULE=true
+          fi
+
+          {
+            echo "modules=${MODULES}"
+            echo "ap_ssh=${AP_SSH}"
+            echo "game_boost=${GAME_BOOST}"
+            echo "bufferbloat=${BUFFERBLOAT}"
+            echo "any_module=${ANY_MODULE}"
+            echo "is_full_rebuild=${IS_FULL_REBUILD}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Detected modules='${MODULES}' any_module=${ANY_MODULE} is_full_rebuild=${IS_FULL_REBUILD}"
 
       - name: Verify LF line endings
         run: |
@@ -43,11 +150,13 @@ jobs:
           node scripts/sign-catalog.mjs selftest
 
       - name: Setup Rust stable & clippy
+        if: steps.detect.outputs.any_module == 'true'
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
 
       - name: Cache Cargo
+        if: steps.detect.outputs.any_module == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -57,30 +166,51 @@ jobs:
           key: test-all-modules
 
       - name: Check UI bridges
+        if: steps.detect.outputs.any_module == 'true'
+        env:
+          TARGET_MODULES: ${{ steps.detect.outputs.modules }}
         run: |
-          node --check zora-mod-ap-ssh/ui/index.js
-          node --check zora-mod-ap-ssh/luci/ap_ssh.js
-          node zora-mod-ap-ssh/tests/ui_bridge.mjs
-          node --check zora-mod-game-boost/ui/index.js
-          node --check zora-mod-game-boost/luci/game_boost.js
-          node zora-mod-game-boost/tests/ui_bridge.mjs
-          node --check zora-mod-bufferbloat/ui/index.js
-          node --check zora-mod-bufferbloat/luci/bufferbloat.js
-          node zora-mod-bufferbloat/tests/ui_bridge.mjs
+          set -euo pipefail
+          for MOD in $TARGET_MODULES; do
+            case "$MOD" in
+              zora-mod-ap-ssh)
+                node --check zora-mod-ap-ssh/ui/index.js
+                node --check zora-mod-ap-ssh/luci/ap_ssh.js
+                node zora-mod-ap-ssh/tests/ui_bridge.mjs
+                ;;
+              zora-mod-game-boost)
+                node --check zora-mod-game-boost/ui/index.js
+                node --check zora-mod-game-boost/luci/game_boost.js
+                node zora-mod-game-boost/tests/ui_bridge.mjs
+                ;;
+              zora-mod-bufferbloat)
+                node --check zora-mod-bufferbloat/ui/index.js
+                node --check zora-mod-bufferbloat/luci/bufferbloat.js
+                node zora-mod-bufferbloat/tests/ui_bridge.mjs
+                ;;
+              *)
+                echo "Unexpected module: $MOD" >&2
+                exit 1
+                ;;
+            esac
+          done
 
       - name: Cargo test & clippy (zora-mod-ap-ssh)
+        if: steps.detect.outputs.ap_ssh == 'true'
         working-directory: zora-mod-ap-ssh
         run: |
           cargo test --all-targets
           cargo clippy --all-targets -- -D warnings
 
       - name: Cargo test & clippy (zora-mod-game-boost)
+        if: steps.detect.outputs.game_boost == 'true'
         working-directory: zora-mod-game-boost
         run: |
           cargo test --all-targets
           cargo clippy --all-targets -- -D warnings
 
       - name: Cargo test & clippy (zora-mod-bufferbloat)
+        if: steps.detect.outputs.bufferbloat == 'true'
         working-directory: zora-mod-bufferbloat
         run: |
           cargo test --all-targets
@@ -89,6 +219,7 @@ jobs:
   build-musl:
     name: Build static musl (${{ matrix.arch }})
     needs: test
+    if: needs.test.outputs.any_module == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -158,18 +289,30 @@ jobs:
       - name: Build static musl binaries
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.linker }}
+          TARGET_MODULES: ${{ needs.test.outputs.modules }}
         run: |
           set -euo pipefail
-          for MOD in zora-mod-ap-ssh zora-mod-game-boost zora-mod-bufferbloat; do
+          [ -n "${TARGET_MODULES// /}" ] || { echo "No target modules to build" >&2; exit 1; }
+          for MOD in $TARGET_MODULES; do
+            case "$MOD" in
+              zora-mod-ap-ssh|zora-mod-game-boost|zora-mod-bufferbloat) ;;
+              *) echo "Unexpected module: $MOD" >&2; exit 1 ;;
+            esac
             (cd "$MOD" && cargo build --release --target ${{ matrix.target }})
           done
 
       - name: Package clean tarballs, sign manifests & compute SHA-256
         env:
           ZORA_MODULE_SIGNING_KEY: ${{ secrets.ZORA_MODULE_SIGNING_KEY }}
+          TARGET_MODULES: ${{ needs.test.outputs.modules }}
         run: |
           set -euo pipefail
-          for MOD in zora-mod-ap-ssh zora-mod-game-boost zora-mod-bufferbloat; do
+          [ -n "${TARGET_MODULES// /}" ] || { echo "No target modules to package" >&2; exit 1; }
+          for MOD in $TARGET_MODULES; do
+            case "$MOD" in
+              zora-mod-ap-ssh|zora-mod-game-boost|zora-mod-bufferbloat) ;;
+              *) echo "Unexpected module: $MOD" >&2; exit 1 ;;
+            esac
             PKG="${MOD}-${{ matrix.arch }}-musl"
             OUT="dist/$PKG"
             rm -rf "$OUT"
@@ -195,21 +338,16 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: zora-modules-${{ matrix.arch }}-musl
+          if-no-files-found: error
           path: |
-            dist/zora-mod-ap-ssh-${{ matrix.arch }}-musl.tar.gz
-            dist/zora-mod-ap-ssh-${{ matrix.arch }}-musl.tar.gz.sha256
-            dist/manifest-zora-mod-ap-ssh-${{ matrix.arch }}.json
-            dist/zora-mod-game-boost-${{ matrix.arch }}-musl.tar.gz
-            dist/zora-mod-game-boost-${{ matrix.arch }}-musl.tar.gz.sha256
-            dist/manifest-zora-mod-game-boost-${{ matrix.arch }}.json
-            dist/zora-mod-bufferbloat-${{ matrix.arch }}-musl.tar.gz
-            dist/zora-mod-bufferbloat-${{ matrix.arch }}-musl.tar.gz.sha256
-            dist/manifest-zora-mod-bufferbloat-${{ matrix.arch }}.json
+            dist/*-${{ matrix.arch }}-musl.tar.gz
+            dist/*-${{ matrix.arch }}-musl.tar.gz.sha256
+            dist/manifest-*-${{ matrix.arch }}.json
 
   release:
     name: Generate signed catalog & publish release
-    needs: build-musl
-    if: github.event_name != 'pull_request'
+    needs: [test, build-musl]
+    if: github.event_name != 'pull_request' && needs.test.outputs.any_module == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -228,54 +366,118 @@ jobs:
           name: zora-modules-aarch64-musl
           path: dist
 
+      - name: Download & health-check previous catalog index (incremental)
+        if: needs.test.outputs.is_full_rebuild != 'true'
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          TARGET_MODULES: ${{ needs.test.outputs.modules }}
+        run: |
+          set -euo pipefail
+          PREV_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/index.json"
+          echo "Downloading previous catalog index: $PREV_URL"
+          if ! curl -fsSL --retry 3 --retry-delay 2 --max-time 30 "$PREV_URL" -o dist/prev-index.json; then
+            echo "ERROR: Failed to download previous catalog index from ${PREV_URL}." >&2
+            echo "Refusing to publish a partial catalog. Run workflow_dispatch with rebuild_all=true or push a generic v* tag to bootstrap." >&2
+            exit 1
+          fi
+
+          for MOD in $TARGET_MODULES; do
+            case "$MOD" in
+              zora-mod-ap-ssh|zora-mod-game-boost|zora-mod-bufferbloat) ;;
+              *) echo "Unexpected module: $MOD" >&2; exit 1 ;;
+            esac
+          done
+
+          INHERITED_URLS="$(node -e '
+            const fs = require("node:fs");
+            const prev = JSON.parse(fs.readFileSync("dist/prev-index.json", "utf8"));
+            if (!prev || prev.schema_version !== 1 || !Array.isArray(prev.modules)) {
+              throw new Error("prev-index.json missing schema_version=1 or modules array");
+            }
+            const rebuiltIds = new Set();
+            for (const mod of (process.env.TARGET_MODULES || "").trim().split(/\s+/).filter(Boolean)) {
+              const mf = JSON.parse(fs.readFileSync(`${mod}/manifest.json`, "utf8"));
+              rebuiltIds.add(mf.id);
+            }
+            const urls = [];
+            for (const m of prev.modules) {
+              if (rebuiltIds.has(m.id)) continue;
+              for (const art of Object.values(m.artifacts || {})) {
+                if (art && typeof art.url === "string") urls.push(art.url);
+              }
+              if (Array.isArray(m.versions)) {
+                for (const v of m.versions) {
+                  for (const art of Object.values(v.artifacts || {})) {
+                    if (art && typeof art.url === "string") urls.push(art.url);
+                  }
+                }
+              }
+            }
+            for (const u of urls) process.stdout.write(`${u}\n`);
+          ')"
+
+          if [ -n "$INHERITED_URLS" ]; then
+            while IFS= read -r url; do
+              [ -n "$url" ] || continue
+              echo "Health-checking inherited artifact URL: $url"
+              curl -fsIL --retry 3 --retry-delay 2 --max-time 20 "$url" >/dev/null
+            done <<< "$INHERITED_URLS"
+          fi
+
       - name: Build & sign multi-module catalog index.json
         env:
           ZORA_MODULE_SIGNING_KEY: ${{ secrets.ZORA_MODULE_SIGNING_KEY }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          TARGET_MODULES: ${{ needs.test.outputs.modules }}
+          IS_FULL_REBUILD: ${{ needs.test.outputs.is_full_rebuild }}
+          GITHUB_REF_VAL: ${{ github.ref }}
+          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
+          GITHUB_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG="${{ github.ref_name }}"
+          [ -n "${TARGET_MODULES// /}" ] || { echo "No target modules to index" >&2; exit 1; }
+          if [[ "$GITHUB_REF_VAL" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME_VAL"
           elif [ -n "$INPUT_RELEASE_TAG" ]; then
             TAG="$INPUT_RELEASE_TAG"
           else
             TAG="catalog-$(date -u +%Y%m%d)"
           fi
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
-          node scripts/sign-catalog.mjs build-index \
-            --out dist/index.json \
-            --base-url "$BASE_URL" \
-            --homepage "https://github.com/${{ github.repository }}" \
-            --key-env ZORA_MODULE_SIGNING_KEY \
-            --manifest zora-mod-ap-ssh/manifest.json \
-            --manifest zora-mod-game-boost/manifest.json \
-            --manifest zora-mod-bufferbloat/manifest.json \
-            --artifact "x86_64=dist/zora-mod-ap-ssh-x86_64-musl.tar.gz:dist/manifest-zora-mod-ap-ssh-x86_64.json" \
-            --artifact "aarch64=dist/zora-mod-ap-ssh-aarch64-musl.tar.gz:dist/manifest-zora-mod-ap-ssh-aarch64.json" \
-            --artifact "x86_64=dist/zora-mod-game-boost-x86_64-musl.tar.gz:dist/manifest-zora-mod-game-boost-x86_64.json" \
-            --artifact "aarch64=dist/zora-mod-game-boost-aarch64-musl.tar.gz:dist/manifest-zora-mod-game-boost-aarch64.json" \
-            --artifact "x86_64=dist/zora-mod-bufferbloat-x86_64-musl.tar.gz:dist/manifest-zora-mod-bufferbloat-x86_64.json" \
-            --artifact "aarch64=dist/zora-mod-bufferbloat-aarch64-musl.tar.gz:dist/manifest-zora-mod-bufferbloat-aarch64.json"
+          BASE_URL="https://github.com/${GITHUB_REPO}/releases/download/${TAG}"
+
+          ARGS=(
+            --out dist/index.json
+            --base-url "$BASE_URL"
+            --homepage "https://github.com/${GITHUB_REPO}"
+            --key-env ZORA_MODULE_SIGNING_KEY
+          )
+          if [ "$IS_FULL_REBUILD" != "true" ]; then
+            ARGS+=(--prev-index dist/prev-index.json --verify-prev)
+          fi
+          for MOD in $TARGET_MODULES; do
+            case "$MOD" in
+              zora-mod-ap-ssh|zora-mod-game-boost|zora-mod-bufferbloat) ;;
+              *) echo "Unexpected module: $MOD" >&2; exit 1 ;;
+            esac
+            ARGS+=(
+              --manifest "${MOD}/manifest.json"
+              --artifact "x86_64=dist/${MOD}-x86_64-musl.tar.gz:dist/manifest-${MOD}-x86_64.json"
+              --artifact "aarch64=dist/${MOD}-aarch64-musl.tar.gz:dist/manifest-${MOD}-aarch64.json"
+            )
+          done
+
+          node scripts/sign-catalog.mjs build-index "${ARGS[@]}"
           cat dist/index.json
 
       - name: Upload catalog bundle artifact
         uses: actions/upload-artifact@v7
         with:
           name: zora-modules-catalog
+          if-no-files-found: error
           path: |
-            dist/zora-mod-ap-ssh-x86_64-musl.tar.gz
-            dist/zora-mod-ap-ssh-x86_64-musl.tar.gz.sha256
-            dist/zora-mod-ap-ssh-aarch64-musl.tar.gz
-            dist/zora-mod-ap-ssh-aarch64-musl.tar.gz.sha256
-            dist/zora-mod-game-boost-x86_64-musl.tar.gz
-            dist/zora-mod-game-boost-x86_64-musl.tar.gz.sha256
-            dist/zora-mod-game-boost-aarch64-musl.tar.gz
-            dist/zora-mod-game-boost-aarch64-musl.tar.gz.sha256
-            dist/zora-mod-bufferbloat-x86_64-musl.tar.gz
-            dist/zora-mod-bufferbloat-x86_64-musl.tar.gz.sha256
-            dist/zora-mod-bufferbloat-aarch64-musl.tar.gz
-            dist/zora-mod-bufferbloat-aarch64-musl.tar.gz.sha256
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
             dist/index.json
 
       - name: Publish GitHub Release
@@ -285,16 +487,6 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
           files: |
-            dist/zora-mod-ap-ssh-x86_64-musl.tar.gz
-            dist/zora-mod-ap-ssh-x86_64-musl.tar.gz.sha256
-            dist/zora-mod-ap-ssh-aarch64-musl.tar.gz
-            dist/zora-mod-ap-ssh-aarch64-musl.tar.gz.sha256
-            dist/zora-mod-game-boost-x86_64-musl.tar.gz
-            dist/zora-mod-game-boost-x86_64-musl.tar.gz.sha256
-            dist/zora-mod-game-boost-aarch64-musl.tar.gz
-            dist/zora-mod-game-boost-aarch64-musl.tar.gz.sha256
-            dist/zora-mod-bufferbloat-x86_64-musl.tar.gz
-            dist/zora-mod-bufferbloat-x86_64-musl.tar.gz.sha256
-            dist/zora-mod-bufferbloat-aarch64-musl.tar.gz
-            dist/zora-mod-bufferbloat-aarch64-musl.tar.gz.sha256
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
             dist/index.json

@@ -243,6 +243,8 @@ function resolveSigningKey(opts) {
   return loadEd25519PrivateKey(raw);
 }
 
+const BOOLEAN_FLAGS = new Set(['print-json', 'verify-prev']);
+
 function parseArgs(argv) {
   const positionals = [];
   const opts = {};
@@ -251,7 +253,7 @@ function parseArgs(argv) {
     if (arg.startsWith('--')) {
       const key = arg.slice(2);
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith('--')) {
+      if (BOOLEAN_FLAGS.has(key) || next === undefined || next.startsWith('--')) {
         opts[key] = true;
       } else {
         if (key in opts) {
@@ -364,13 +366,237 @@ function parseArtifactSpec(spec) {
   return { targetModuleId, arch, tarball, mfOrDir };
 }
 
+const MAX_ARCHIVE_BYTES = 33554432; // 32 MiB, mirrors zora_module::MAX_ARCHIVE_BYTES
+const ALLOWED_ARCHES = new Set(['x86_64', 'aarch64']);
+const ALLOWED_SCOPES = new Set(['local', 'remote']);
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const ED25519_SIG_HEX_RE = /^[0-9a-fA-F]{128}$/;
+const UNSAFE_URL_CHARS_RE = /[\s\x00-\x1f\x7f"'`]/;
+
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function validateNonEmptyString(val, label) {
+  if (typeof val !== 'string' || !val.trim()) {
+    throw new Error(`${label} must be a non-empty string`);
+  }
+  return val;
+}
+
+function validateHttpsUrl(url, label) {
+  if (typeof url !== 'string' || !url.startsWith('https://')) {
+    throw new Error(`${label} must be an https:// URL (got ${JSON.stringify(url)})`);
+  }
+  if (UNSAFE_URL_CHARS_RE.test(url)) {
+    throw new Error(`${label} contains forbidden whitespace, control characters, or quotes`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`${label} is not a valid URL: ${url}`);
+  }
+  if (parsed.protocol !== 'https:' || !parsed.hostname) {
+    throw new Error(`${label} must be a valid https:// URL with hostname: ${url}`);
+  }
+  return url;
+}
+
+function normalizeArtifactRecord(art) {
+  return {
+    url: art.url,
+    archive_sha256: art.archive_sha256,
+    package_sha256: art.package_sha256,
+    size_bytes: art.size_bytes,
+    signature: art.signature ?? null,
+  };
+}
+
+function validateAndNormalizeArtifact(art, label) {
+  if (!isPlainObject(art)) {
+    throw new Error(`${label} must be an object`);
+  }
+  validateHttpsUrl(art.url, `${label}.url`);
+  if (typeof art.archive_sha256 !== 'string' || !SHA256_HEX_RE.test(art.archive_sha256)) {
+    throw new Error(`${label}.archive_sha256 must be 64 lowercase hex characters`);
+  }
+  if (typeof art.package_sha256 !== 'string' || !SHA256_HEX_RE.test(art.package_sha256)) {
+    throw new Error(`${label}.package_sha256 must be 64 lowercase hex characters`);
+  }
+  if (!Number.isInteger(art.size_bytes) || art.size_bytes < 1 || art.size_bytes > MAX_ARCHIVE_BYTES) {
+    throw new Error(`${label}.size_bytes must be an integer in 1..=${MAX_ARCHIVE_BYTES} (got ${JSON.stringify(art.size_bytes)})`);
+  }
+  if (art.signature !== null && (typeof art.signature !== 'string' || !ED25519_SIG_HEX_RE.test(art.signature))) {
+    throw new Error(`${label}.signature must be null or 128 hex characters`);
+  }
+  return normalizeArtifactRecord(art);
+}
+
+function validateAndNormalizeArtifactsMap(artifacts, label) {
+  if (!isPlainObject(artifacts)) {
+    throw new Error(`${label}.artifacts must be an object`);
+  }
+  const arches = Object.keys(artifacts).sort(cmpUtf8);
+  if (arches.length === 0) {
+    throw new Error(`${label}.artifacts must be non-empty`);
+  }
+  const out = {};
+  for (const arch of arches) {
+    if (!ALLOWED_ARCHES.has(arch)) {
+      throw new Error(`${label}.artifacts contains unsupported arch '${arch}'`);
+    }
+    out[arch] = validateAndNormalizeArtifact(artifacts[arch], `${label}.artifacts.${arch}`);
+  }
+  return out;
+}
+
+function validateAndNormalizeVersion(v, label) {
+  if (!isPlainObject(v)) {
+    throw new Error(`${label} must be an object`);
+  }
+  validateNonEmptyString(v.version, `${label}.version`);
+  if (v.min_zorad_version !== undefined && v.min_zorad_version !== null) {
+    validateNonEmptyString(v.min_zorad_version, `${label}.min_zorad_version`);
+  }
+  if (v.changelog !== undefined && v.changelog !== null && typeof v.changelog !== 'string') {
+    throw new Error(`${label}.changelog must be a string or null`);
+  }
+  const artifacts = validateAndNormalizeArtifactsMap(v.artifacts, label);
+  return {
+    version: v.version,
+    min_zorad_version: v.min_zorad_version || null,
+    changelog: typeof v.changelog === 'string' && v.changelog ? v.changelog : null,
+    artifacts,
+  };
+}
+
+function validateInheritedCatalogModule(raw, idx) {
+  const baseLabel = `prev.modules[${idx}]`;
+  if (!isPlainObject(raw)) {
+    throw new Error(`${baseLabel} must be an object`);
+  }
+  const id = validateNonEmptyString(raw.id, `${baseLabel}.id`);
+  const label = `prev module '${id}'`;
+  validateNonEmptyString(raw.name, `${label}.name`);
+  validateNonEmptyString(raw.version, `${label}.version`);
+  if (raw.kind !== 'l2') {
+    throw new Error(`${label}.kind must be 'l2' (got ${JSON.stringify(raw.kind)})`);
+  }
+  if (!ALLOWED_SCOPES.has(raw.scope)) {
+    throw new Error(`${label}.scope must be 'local' or 'remote' (got ${JSON.stringify(raw.scope)})`);
+  }
+  if (raw.description !== undefined && raw.description !== null && typeof raw.description !== 'string') {
+    throw new Error(`${label}.description must be a string`);
+  }
+  if (raw.min_zorad_version !== undefined && raw.min_zorad_version !== null) {
+    validateNonEmptyString(raw.min_zorad_version, `${label}.min_zorad_version`);
+  }
+  if (raw.homepage !== undefined && raw.homepage !== null) {
+    validateHttpsUrl(raw.homepage, `${label}.homepage`);
+  }
+  if (raw.changelog !== undefined && raw.changelog !== null && typeof raw.changelog !== 'string') {
+    throw new Error(`${label}.changelog must be a string or null`);
+  }
+  const artifacts = validateAndNormalizeArtifactsMap(raw.artifacts, label);
+  let versions;
+  if (raw.versions !== undefined && raw.versions !== null) {
+    if (!Array.isArray(raw.versions)) {
+      throw new Error(`${label}.versions must be an array`);
+    }
+    versions = raw.versions.map((v, vi) => validateAndNormalizeVersion(v, `${label}.versions[${vi}]`));
+  }
+  return normalizeCatalogModule({
+    id,
+    name: raw.name,
+    description: raw.description || '',
+    version: raw.version,
+    kind: raw.kind,
+    scope: raw.scope,
+    min_zorad_version: raw.min_zorad_version || null,
+    homepage: raw.homepage || null,
+    changelog: raw.changelog || null,
+    artifacts,
+    versions,
+  });
+}
+
+function loadPrevIndex(prevIndexPath, opts, privKey) {
+  if (Array.isArray(prevIndexPath)) {
+    throw new Error('--prev-index may only be specified once');
+  }
+  if (typeof prevIndexPath !== 'string' || !prevIndexPath.trim()) {
+    throw new Error('--prev-index requires a readable file path');
+  }
+  let rawText;
+  try {
+    rawText = fs.readFileSync(prevIndexPath, 'utf8');
+  } catch (err) {
+    throw new Error(`failed to read --prev-index '${prevIndexPath}': ${err.message}`);
+  }
+  let prev;
+  try {
+    prev = JSON.parse(rawText);
+  } catch (err) {
+    throw new Error(`invalid JSON in --prev-index '${prevIndexPath}': ${err.message}`);
+  }
+  if (!isPlainObject(prev)) {
+    throw new Error(`--prev-index '${prevIndexPath}' must contain a JSON object`);
+  }
+  if (prev.schema_version !== 1) {
+    throw new Error(`--prev-index '${prevIndexPath}' unsupported schema_version: ${JSON.stringify(prev.schema_version)}`);
+  }
+  if (!Array.isArray(prev.modules)) {
+    throw new Error(`--prev-index '${prevIndexPath}' missing modules array`);
+  }
+
+  const prevPubHex = opts['prev-pubkey-hex'];
+  const verifyPrev = Boolean(opts['verify-prev']) || prevPubHex !== undefined;
+  if (verifyPrev) {
+    let prevPubKey;
+    if (prevPubHex !== undefined) {
+      if (typeof prevPubHex !== 'string' || !prevPubHex.trim()) {
+        throw new Error('--prev-pubkey-hex requires a 64-character hex public key');
+      }
+      prevPubKey = loadEd25519PublicKey(prevPubHex);
+    } else if (privKey) {
+      prevPubKey = crypto.createPublicKey(privKey);
+    } else {
+      throw new Error('--verify-prev requires --prev-pubkey-hex or a signing key (--key-hex / --key-env / ZORA_MODULE_SIGNING_KEY)');
+    }
+    if (typeof prev.signature !== 'string' || !prev.signature) {
+      throw new Error(`--prev-index '${prevIndexPath}' is missing signature`);
+    }
+    if (!verifyEd25519(catalogSigningBytes(prev), prev.signature, prevPubKey)) {
+      throw new Error(`--prev-index '${prevIndexPath}' signature verification failed`);
+    }
+  }
+
+  const prevModules = [];
+  const seenPrevIds = new Set();
+  for (let i = 0; i < prev.modules.length; i++) {
+    const mod = validateInheritedCatalogModule(prev.modules[i], i);
+    if (seenPrevIds.has(mod.id)) {
+      throw new Error(`duplicate module id '${mod.id}' in --prev-index '${prevIndexPath}'`);
+    }
+    seenPrevIds.add(mod.id);
+    prevModules.push(mod);
+  }
+  return prevModules;
+}
+
 function normalizeCatalogModule(raw) {
   if (!raw || typeof raw !== 'object' || !raw.id) {
     throw new Error('catalog module entry missing id');
   }
-  const artifacts = sortObjectKeys(raw.artifacts || {});
-  if (Object.keys(artifacts).length === 0) {
+  const rawArtifacts = sortObjectKeys(raw.artifacts || {});
+  const arches = Object.keys(rawArtifacts);
+  if (arches.length === 0) {
     throw new Error(`catalog module '${raw.id}' has no artifacts`);
+  }
+  const artifacts = {};
+  for (const arch of arches) {
+    artifacts[arch] = normalizeArtifactRecord(rawArtifacts[arch]);
   }
   // Keep keys strictly aligned with zora_module::CatalogModule (deny_unknown_fields).
   const entry = {
@@ -386,7 +612,19 @@ function normalizeCatalogModule(raw) {
     artifacts,
   };
   if (Array.isArray(raw.versions) && raw.versions.length > 0) {
-    entry.versions = raw.versions;
+    entry.versions = raw.versions.map((v) => {
+      const sortedVArts = sortObjectKeys(v.artifacts || {});
+      const normalizedVArts = {};
+      for (const arch of Object.keys(sortedVArts)) {
+        normalizedVArts[arch] = normalizeArtifactRecord(sortedVArts[arch]);
+      }
+      return {
+        version: v.version,
+        min_zorad_version: v.min_zorad_version || null,
+        changelog: typeof v.changelog === 'string' && v.changelog ? v.changelog : null,
+        artifacts: normalizedVArts,
+      };
+    });
   }
   return entry;
 }
@@ -455,14 +693,15 @@ export function cmdBuildIndex(opts) {
   const outPath = opts.out;
   const manifestPaths = asArray(opts.manifest);
   const moduleEntryPaths = asArray(opts['module-entry']);
+  const prevIndexPath = opts['prev-index'];
   const baseUrl = String(opts['base-url'] || '').replace(/\/+$/, '');
   const artifactSpecs = asArray(opts.artifact);
   const x86Metas = asArray(opts['x86-meta']);
   const arm64Metas = asArray(opts['arm64-meta']);
 
-  if (!outPath || (manifestPaths.length === 0 && moduleEntryPaths.length === 0)) {
+  if (!outPath || (manifestPaths.length === 0 && moduleEntryPaths.length === 0 && prevIndexPath === undefined)) {
     throw new Error(
-      'usage: sign-catalog.mjs build-index --out <index.json> (--manifest <manifest.json> --base-url <https://...> --artifact <[modId:]arch>=<tarball>:<manifest-or-dir> | --module-entry <entry.json>)'
+      'usage: sign-catalog.mjs build-index --out <index.json> (--manifest <manifest.json> --base-url <https://...> --artifact <[modId:]arch>=<tarball>:<manifest-or-dir> | --module-entry <entry.json> | --prev-index <index.json>) [--verify-prev] [--prev-pubkey-hex <64hex>]'
     );
   }
   if (manifestPaths.length > 0 && !baseUrl.startsWith('https://')) {
@@ -472,6 +711,7 @@ export function cmdBuildIndex(opts) {
     throw new Error('at least one --artifact (or --x86-meta / --arm64-meta) is required with --manifest');
   }
 
+  const privKey = resolveSigningKey(opts);
   const modules = [];
   const defaultHomepage = typeof opts.homepage === 'string' && opts.homepage ? opts.homepage : null;
   const defaultChangelog = typeof opts.changelog === 'string' && opts.changelog ? opts.changelog : null;
@@ -556,6 +796,21 @@ export function cmdBuildIndex(opts) {
     }
     seenIds.add(m.id);
   }
+
+  if (prevIndexPath !== undefined) {
+    const prevModules = loadPrevIndex(prevIndexPath, opts, privKey);
+    // Newly built modules replace matching IDs; unchanged modules inherit verbatim.
+    for (const pm of prevModules) {
+      if (!seenIds.has(pm.id)) {
+        seenIds.add(pm.id);
+        modules.push(pm);
+      }
+    }
+  }
+
+  if (modules.length === 0) {
+    throw new Error('catalog index must contain at least one module');
+  }
   // Sort modules by ID to match zora_module::CatalogIndex::signing_bytes().
   modules.sort((a, b) => cmpUtf8(a.id, b.id));
 
@@ -571,7 +826,6 @@ export function cmdBuildIndex(opts) {
     modules,
     signature: null,
   };
-  const privKey = resolveSigningKey(opts);
   if (privKey) {
     index.signature = signEd25519(catalogSigningBytes(index), privKey);
     const pubKey = crypto.createPublicKey(privKey);
@@ -608,6 +862,18 @@ function cmdVerify(opts) {
 
 function assert(cond, msg) {
   if (!cond) throw new Error(`selftest failed: ${msg}`);
+}
+
+function assertThrows(fn, msg) {
+  let threw = false;
+  try {
+    fn();
+  } catch {
+    threw = true;
+  }
+  if (!threw) {
+    throw new Error(`selftest failed (expected error): ${msg}`);
+  }
 }
 
 function cmdSelftest() {
@@ -814,6 +1080,254 @@ function cmdSelftest() {
     const singleParsed = JSON.parse(fs.readFileSync(singleOut, 'utf8'));
     assert(singleParsed.modules.length === 1 && singleParsed.modules[0].id === 'zora.ap.ssh', 'legacy single-module build-index works');
     assert(verifyEd25519(catalogSigningBytes(singleParsed), singleParsed.signature, pubKey), 'legacy single-module index verifies');
+
+    // Incremental --prev-index merge round-trip: rebuild ONLY ap-ssh, inherit game-boost verbatim.
+    const apFixV2 = mkModuleFixture('zora.ap.ssh', 'zora-mod-ap-ssh-v2', '0.2.0', 'remote', 'AP SSH');
+    const incrOut = path.join(tmpDir, 'incr-index.json');
+    cmdBuildIndex({
+      out: incrOut,
+      manifest: apFixV2.baseManifestPath,
+      'base-url': 'https://github.com/rheatin/zora-modules/releases/download/ap-ssh-v0.2.0',
+      homepage: 'https://github.com/rheatin/zora-modules',
+      'generated-at': '1798626000',
+      'key-hex': seedHex,
+      'prev-index': multiOut,
+      'verify-prev': true,
+      artifact: [
+        `x86_64=${apFixV2.arches.x86_64.tarPath}:${apFixV2.arches.x86_64.manifestPath}`,
+        `aarch64=${apFixV2.arches.aarch64.tarPath}:${apFixV2.arches.aarch64.manifestPath}`,
+      ],
+    });
+    const incrParsed = JSON.parse(fs.readFileSync(incrOut, 'utf8'));
+    assert(incrParsed.modules.length === 2, 'incremental index preserves 2 modules');
+    assert(incrParsed.modules[0].id === 'zora.ap.ssh', 'incremental modules sorted [0]');
+    assert(incrParsed.modules[1].id === 'zora.game.boost', 'incremental modules sorted [1]');
+    assert(incrParsed.modules[0].version === '0.2.0', 'rebuilt module version updated');
+    assert(
+      incrParsed.modules[0].artifacts.x86_64.url.startsWith('https://github.com/rheatin/zora-modules/releases/download/ap-ssh-v0.2.0/'),
+      'rebuilt module uses new base-url'
+    );
+    assert(
+      JSON.stringify(incrParsed.modules[1]) === JSON.stringify(multiParsed.modules[1]),
+      'unchanged module inherited deep-equal from prev-index'
+    );
+    assert(verifyEd25519(catalogSigningBytes(incrParsed), incrParsed.signature, pubKey), 'incremental index signature verifies');
+
+    // Explicit --prev-pubkey-hex verification works too.
+    const incrPubOut = path.join(tmpDir, 'incr-pub-index.json');
+    cmdBuildIndex({
+      out: incrPubOut,
+      manifest: apFixV2.baseManifestPath,
+      'base-url': 'https://github.com/rheatin/zora-modules/releases/download/ap-ssh-v0.2.0',
+      homepage: 'https://github.com/rheatin/zora-modules',
+      'generated-at': '1798626000',
+      'key-hex': seedHex,
+      'prev-index': multiOut,
+      'prev-pubkey-hex': pubHex,
+      artifact: [
+        `x86_64=${apFixV2.arches.x86_64.tarPath}:${apFixV2.arches.x86_64.manifestPath}`,
+        `aarch64=${apFixV2.arches.aarch64.tarPath}:${apFixV2.arches.aarch64.manifestPath}`,
+      ],
+    });
+    const incrPubParsed = JSON.parse(fs.readFileSync(incrPubOut, 'utf8'));
+    assert(incrPubParsed.signature === incrParsed.signature, '--prev-pubkey-hex produces identical signed index');
+
+    // Inherited module versions[] preservation & signature validity.
+    const prevWithVersions = JSON.parse(JSON.stringify(multiParsed));
+    prevWithVersions.modules[1].versions = [
+      {
+        version: '0.0.9',
+        min_zorad_version: '4.4.0',
+        changelog: 'Initial beta',
+        artifacts: {
+          aarch64: {
+            url: 'https://github.com/rheatin/zora-modules/releases/download/v0.0.9/zora-mod-game-boost-aarch64-musl.tar.gz',
+            archive_sha256: 'c'.repeat(64),
+            package_sha256: 'd'.repeat(64),
+            size_bytes: 2048,
+            signature: mSig,
+          },
+          x86_64: {
+            url: 'https://github.com/rheatin/zora-modules/releases/download/v0.0.9/zora-mod-game-boost-x86_64-musl.tar.gz',
+            archive_sha256: 'e'.repeat(64),
+            package_sha256: 'f'.repeat(64),
+            size_bytes: 4096,
+            signature: null,
+          },
+        },
+      },
+    ];
+    prevWithVersions.signature = signEd25519(catalogSigningBytes(prevWithVersions), privKey);
+    const prevVersionsPath = path.join(tmpDir, 'prev-versions.json');
+    fs.writeFileSync(prevVersionsPath, `${JSON.stringify(prevWithVersions, null, 2)}\n`, 'utf8');
+    const incrVersionsOut = path.join(tmpDir, 'incr-versions-index.json');
+    cmdBuildIndex({
+      out: incrVersionsOut,
+      manifest: apFixV2.baseManifestPath,
+      'base-url': 'https://github.com/rheatin/zora-modules/releases/download/ap-ssh-v0.2.0',
+      homepage: 'https://github.com/rheatin/zora-modules',
+      'generated-at': '1798626100',
+      'key-hex': seedHex,
+      'prev-index': prevVersionsPath,
+      'verify-prev': true,
+      artifact: [
+        `x86_64=${apFixV2.arches.x86_64.tarPath}:${apFixV2.arches.x86_64.manifestPath}`,
+        `aarch64=${apFixV2.arches.aarch64.tarPath}:${apFixV2.arches.aarch64.manifestPath}`,
+      ],
+    });
+    const incrVersionsParsed = JSON.parse(fs.readFileSync(incrVersionsOut, 'utf8'));
+    assert(
+      JSON.stringify(incrVersionsParsed.modules[1].versions) === JSON.stringify(prevWithVersions.modules[1].versions),
+      'inherited module versions[] preserved verbatim'
+    );
+    assert(verifyEd25519(catalogSigningBytes(incrVersionsParsed), incrVersionsParsed.signature, pubKey), 'merged index with versions[] verifies');
+    const tamperedVersion = JSON.parse(JSON.stringify(incrVersionsParsed));
+    tamperedVersion.modules[1].versions[0].version = '0.0.8';
+    assert(!verifyEd25519(catalogSigningBytes(tamperedVersion), incrVersionsParsed.signature, pubKey), 'tampered inherited version fails verify');
+
+    // Zero-new-module passthrough with --prev-index alone.
+    const passthroughOut = path.join(tmpDir, 'passthrough-index.json');
+    cmdBuildIndex({
+      out: passthroughOut,
+      'prev-index': prevVersionsPath,
+      'verify-prev': true,
+      'generated-at': '1798627000',
+      'key-hex': seedHex,
+    });
+    const passthroughParsed = JSON.parse(fs.readFileSync(passthroughOut, 'utf8'));
+    assert(passthroughParsed.generated_at === 1798627000, 'passthrough updates generated_at');
+    assert(
+      JSON.stringify(passthroughParsed.modules) === JSON.stringify(prevWithVersions.modules),
+      'zero-new-module passthrough preserves all prev modules verbatim'
+    );
+    assert(verifyEd25519(catalogSigningBytes(passthroughParsed), passthroughParsed.signature, pubKey), 'passthrough index signature verifies');
+
+    // Negative tests for --prev-index validation and signature verification.
+    const writeBadPrev = (name, mutator) => {
+      const copy = JSON.parse(JSON.stringify(multiParsed));
+      mutator(copy);
+      const p = path.join(tmpDir, `${name}.json`);
+      fs.writeFileSync(p, `${JSON.stringify(copy, null, 2)}\n`, 'utf8');
+      return p;
+    };
+    const badOut = path.join(tmpDir, 'bad-out.json');
+
+    // 1. Tampered prev signature under --verify-prev.
+    const tamperedSigPath = writeBadPrev('bad-sig', (obj) => {
+      obj.signature = `${obj.signature[0] === '0' ? '1' : '0'}${obj.signature.slice(1)}`;
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': tamperedSigPath, 'verify-prev': true, 'key-hex': seedHex }),
+      'reject tampered prev signature under --verify-prev'
+    );
+    const tamperedContentPath = writeBadPrev('bad-content-sig', (obj) => {
+      obj.modules[1].version = '9.9.9';
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': tamperedContentPath, 'verify-prev': true, 'key-hex': seedHex }),
+      'reject tampered prev content under --verify-prev'
+    );
+
+    // 2. Reject http:// URL (artifact url, homepage, and versions[] artifact url).
+    const httpArtPath = writeBadPrev('bad-http-url', (obj) => {
+      obj.modules[1].artifacts.x86_64.url = 'http://example.com/mod.tar.gz';
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': httpArtPath, 'key-hex': seedHex }),
+      'reject http:// artifact URL'
+    );
+    const httpHomepagePath = writeBadPrev('bad-http-homepage', (obj) => {
+      obj.modules[1].homepage = 'http://example.com/zora';
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': httpHomepagePath, 'key-hex': seedHex }),
+      'reject http:// homepage URL'
+    );
+    const quotedUrlPath = writeBadPrev('bad-quoted-url', (obj) => {
+      obj.modules[1].artifacts.x86_64.url = 'https://example.com/mod"bad.tar.gz';
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': quotedUrlPath, 'key-hex': seedHex }),
+      'reject URL containing quotes'
+    );
+
+    // 3. Reject bad 63-char hex hash.
+    const badArchiveHashPath = writeBadPrev('bad-archive-sha', (obj) => {
+      obj.modules[1].artifacts.x86_64.archive_sha256 = 'a'.repeat(63);
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': badArchiveHashPath, 'key-hex': seedHex }),
+      'reject 63-char archive_sha256'
+    );
+    const badPackageHashPath = writeBadPrev('bad-package-sha', (obj) => {
+      obj.modules[1].artifacts.x86_64.package_sha256 = 'b'.repeat(63);
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': badPackageHashPath, 'key-hex': seedHex }),
+      'reject 63-char package_sha256'
+    );
+
+    // 4. Reject size_bytes: 0 and size_bytes > 33554432.
+    const zeroSizePath = writeBadPrev('bad-size-zero', (obj) => {
+      obj.modules[1].artifacts.x86_64.size_bytes = 0;
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': zeroSizePath, 'key-hex': seedHex }),
+      'reject size_bytes: 0'
+    );
+    const hugeSizePath = writeBadPrev('bad-size-huge', (obj) => {
+      obj.modules[1].artifacts.x86_64.size_bytes = 33554433;
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': hugeSizePath, 'key-hex': seedHex }),
+      'reject size_bytes > 33554432'
+    );
+
+    // 5. Reject wrong schema_version.
+    const badSchemaPath = writeBadPrev('bad-schema', (obj) => {
+      obj.schema_version = 2;
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': badSchemaPath, 'key-hex': seedHex }),
+      'reject wrong schema_version'
+    );
+
+    // 6. Reject unsupported arch, invalid kind/scope, bad artifact signature, and empty merged modules.
+    const badArchPath = writeBadPrev('bad-arch', (obj) => {
+      obj.modules[1].artifacts.mips = obj.modules[1].artifacts.x86_64;
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': badArchPath, 'key-hex': seedHex }),
+      'reject unsupported arch key'
+    );
+    const badKindPath = writeBadPrev('bad-kind', (obj) => {
+      obj.modules[1].kind = 'l1';
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': badKindPath, 'key-hex': seedHex }),
+      'reject invalid kind'
+    );
+    const badScopePath = writeBadPrev('bad-scope', (obj) => {
+      obj.modules[1].scope = 'global';
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': badScopePath, 'key-hex': seedHex }),
+      'reject invalid scope'
+    );
+    const badArtSigPath = writeBadPrev('bad-art-sig', (obj) => {
+      obj.modules[1].artifacts.x86_64.signature = 'deadbeef';
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': badArtSigPath, 'key-hex': seedHex }),
+      'reject invalid artifact signature length'
+    );
+    const emptyPrevPath = writeBadPrev('empty-prev', (obj) => {
+      obj.modules = [];
+    });
+    assertThrows(
+      () => cmdBuildIndex({ out: badOut, 'prev-index': emptyPrevPath, 'key-hex': seedHex }),
+      'reject empty merged modules'
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
