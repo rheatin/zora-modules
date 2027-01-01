@@ -9,10 +9,60 @@ var MODULE_ID = 'zora.bufferbloat';
 var WIDGET_ID = 'bufferbloat';
 var POLL_INTERVAL_MS = 600;
 
-var SVG_PLAY = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="display:block;flex-shrink:0;" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
-var SVG_STOP = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="display:block;flex-shrink:0;" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
-var SVG_PLUS = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" style="display:block;flex-shrink:0;" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
-var SVG_TRASH = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0;" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
+var SVG_PLAY = '<svg class="zora-bb-ico" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="display:block;flex-shrink:0;" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+var SVG_STOP = '<svg class="zora-bb-ico" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="display:block;flex-shrink:0;" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+var SVG_PLUS = '<svg class="zora-bb-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" style="display:block;flex-shrink:0;" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+var SVG_TRASH = '<svg class="zora-bb-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0;" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
+
+function ensureBbStyles() {
+	if (typeof document === 'undefined' || !document.head || document.getElementById('zora-bb-styles')) return;
+	var st = document.createElement('style');
+	st.id = 'zora-bb-styles';
+	st.textContent =
+		'.zora-bb-shell{container-type:inline-size;display:flex;flex-direction:column;gap:10px;min-width:0;max-width:100%;}' +
+		'.zora-bb-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 12px;min-width:0;}' +
+		'.zora-bb-head{flex:1 1 220px;min-width:0;}' +
+		'.zora-bb-head-row{display:flex;align-items:center;gap:10px;min-width:0;}' +
+		'.zora-bb-ring-svg,.zora-bb-ico{display:block;flex-shrink:0;}' +
+		'.zora-bb-controls{display:flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0;max-width:100%;flex-wrap:wrap;}' +
+		'.zora-bb-stepper{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0;}' +
+		'.zora-bb-stepper.is-rrul{grid-template-columns:repeat(2,minmax(0,1fr));}' +
+		'.zora-bb-chart-wrap{position:relative;border-radius:12px;background:var(--surface-recessed);border:1px solid var(--hairline);padding:8px 10px 6px;min-width:0;overflow:visible;}' +
+		'.zora-bb-chart-stage{position:relative;min-width:0;}' +
+		'.zora-bb-chart-svg{display:block;width:100%;height:118px;}' +
+		'.zora-bb-chart-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:0 14px;text-align:center;font-size:var(--fs-xs);color:var(--ink-muted);pointer-events:none;}' +
+		'.zora-bb-scenarios{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;min-width:0;}' +
+		'.zora-bb-dscp{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;}' +
+		'.zora-bb-dscp-main{display:flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 180px;font-size:var(--fs-xs);line-height:1.4;color:var(--ink-primary);}' +
+		'.zora-bb-dscp-main>.z-status-dot{margin-top:5px;}' +
+		'.zora-bb-dscp.is-ok .z-status-dot{background:var(--ok);}' +
+		'.zora-bb-dscp.is-warn .z-status-dot{background:var(--warn);}' +
+		'.zora-bb-dscp.is-danger .z-status-dot{background:var(--danger);}' +
+		'.zora-bb-dscp.is-accent .z-status-dot{background:var(--accent);}' +
+		'.zora-bb-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0;padding-top:2px;}' +
+		'@container (max-width:459px){' +
+			'.zora-bb-controls{width:100%;}' +
+			'.zora-bb-controls .zora-cselect-wrap{flex:1 1 130px;min-width:0;max-width:none;}' +
+			'.zora-bb-controls .zora-cselect-trigger{width:100%;}' +
+			'.zora-bb-stepper{grid-template-columns:repeat(2,minmax(0,1fr));}' +
+			'.zora-bb-step-span{grid-column:1 / -1;}' +
+			'.zora-bb-chart-svg{height:96px;}' +
+			'.zora-bb-scenarios{grid-template-columns:repeat(2,minmax(0,1fr));}' +
+		'}' +
+		'@container (min-width:760px){.zora-bb-chart-svg{height:144px;}}';
+	document.head.appendChild(st);
+}
+
+function normalizeTestMode(mode) {
+	return String(mode || '').toLowerCase() === 'rrul' ? 'rrul' : 'standard';
+}
+function resolveTestMode(d, lv) {
+	if (lv && lv.running && lv.test_mode) return normalizeTestMode(lv.test_mode);
+	if (d && d.config && d.config.test_mode) return normalizeTestMode(d.config.test_mode);
+	if (lv && lv.test_mode) return normalizeTestMode(lv.test_mode);
+	if (lv && lv.last_result && lv.last_result.test_mode) return normalizeTestMode(lv.last_result.test_mode);
+	return 'standard';
+}
 
 var SCENARIO_DEFS = [
 	{ key: 'gaming', zh: '低延迟网游', en: 'Gaming' },
@@ -118,6 +168,7 @@ function phaseLabel(phase) {
 	if (p === 'idle') return L('空闲延迟基线探测中…', 'Measuring idle baseline…');
 	if (p === 'download') return L('下载满载压测中…', 'Download load testing…');
 	if (p === 'upload') return L('上传满载压测中…', 'Upload load testing…');
+	if (p === 'bidirectional') return L('双向满载压测中…', 'Bidirectional load testing…');
 	if (p === 'done') return L('测速完成', 'Benchmark complete');
 	if (p === 'cancelled') return L('已取消测速', 'Benchmark cancelled');
 	if (p === 'error') return L('测速异常', 'Benchmark error');
@@ -190,7 +241,7 @@ function buildGradeRingSvg(running, progressPct, grade) {
 	var centerText = running ? (Math.round(Number(progressPct) || 0) + '%') : (grade ? String(grade) : '—');
 	var centerSize = running ? 'var(--fs-xs)' : 'var(--fs-title)';
 	var centerColor = running ? 'var(--accent)' : (grade ? stroke : 'var(--ink-muted)');
-	return '<svg width="50" height="50" viewBox="0 0 50 50" style="display:block;flex-shrink:0;" aria-hidden="true">' +
+	return '<svg class="zora-bb-ring-svg" width="50" height="50" viewBox="0 0 50 50" style="display:block;flex-shrink:0;" aria-hidden="true">' +
 		'<circle cx="25" cy="25" r="20" fill="none" stroke="var(--hairline-strong)" stroke-width="3.5"/>' +
 		(frac > 0
 			? '<circle cx="25" cy="25" r="20" fill="none" stroke="' + stroke + '" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(2) + '" stroke-dashoffset="' + offset.toFixed(2) + '" transform="rotate(-90 25 25)"/>'
@@ -212,16 +263,20 @@ function buildHeadSummaryHtml(lv) {
 		var efBit = (lv.current_ef_rtt_ms != null && isFinite(Number(lv.current_ef_rtt_ms)))
 			? (' · EF ' + fmtNum(lv.current_ef_rtt_ms, 1) + ' ms')
 			: '';
+		var cs1Bit = (lv.current_cs1_rtt_ms != null && isFinite(Number(lv.current_cs1_rtt_ms)))
+			? (' · CS1 ' + fmtNum(lv.current_cs1_rtt_ms, 1) + ' ms')
+			: '';
 		var mbpsBit = (lv.current_mbps != null && isFinite(Number(lv.current_mbps)) && Number(lv.current_mbps) > 0)
 			? (' · ' + fmtNum(lv.current_mbps, 1) + ' Mbps')
 			: '';
 		var secBit = lv.elapsed_ms ? ((Number(lv.elapsed_ms) / 1000).toFixed(1) + 's · ') : '';
 		titleHtml = '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
 			'<span style="font-size:var(--fs-title);font-weight:600;color:var(--ink-primary);">' + esc(phaseLabel(lv.phase)) + '</span>' +
+			(normalizeTestMode(lv.test_mode) === 'rrul' ? '<span class="z-tag is-mono">RRUL</span>' : '') +
 			(lv.source_name ? '<span class="z-tag">' + esc(lv.source_name) + '</span>' : '') +
 		'</div>';
 		subHtml = '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);margin-top:2px;">' +
-			esc(secBit + rttBit + efBit + mbpsBit) +
+			esc(secBit + rttBit + efBit + cs1Bit + mbpsBit) +
 		'</div>';
 	} else if (rec) {
 		var deltaTxt = fmtSignedMs(rec.worst_delta_ms);
@@ -233,6 +288,7 @@ function buildHeadSummaryHtml(lv) {
 		if (tsTxt) parts.push(tsTxt);
 		titleHtml = '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
 			'<span style="font-size:var(--fs-title);font-weight:600;color:var(--ink-primary);">' + esc(gradeDesc(grade)) + '</span>' +
+			(normalizeTestMode(rec.test_mode) === 'rrul' ? '<span class="z-tag is-mono">RRUL</span>' : '') +
 			(rec.source_name ? '<span class="z-tag">' + esc(rec.source_name) + '</span>' : '') +
 		'</div>';
 		subHtml = '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);margin-top:2px;">' +
@@ -244,7 +300,7 @@ function buildHeadSummaryHtml(lv) {
 			esc(L('测量空闲与满载延迟膨胀、Apple RPM 与 DSCP 队列优先级', 'Measure idle vs loaded latency bloat, Apple RPM, and DSCP queue priority')) +
 		'</div>';
 	}
-	return '<div style="display:flex;align-items:center;gap:10px;min-width:0;">' +
+	return '<div class="zora-bb-head-row">' +
 		ring +
 		'<div style="min-width:0;">' + titleHtml + subHtml + '</div>' +
 	'</div>';
@@ -263,12 +319,15 @@ function buildLossTag(stats) {
 	'</span>';
 }
 
-function buildStepperHtml(lv, rec) {
+function buildStepperHtml(lv, rec, activeMode) {
 	var running = !!(lv && lv.running);
 	var curPhase = running ? String(lv.phase || '') : '';
 	var idleStats = (lv && lv.idle) || (rec && rec.idle) || null;
 	var dlPhase = (lv && lv.download) || (rec && rec.download) || null;
 	var ulPhase = (lv && lv.upload) || (rec && rec.upload) || null;
+	var bidirPhase = (lv && lv.bidirectional) || (rec && rec.bidirectional) || null;
+	var showBidir = normalizeTestMode(activeMode || (lv && lv.test_mode) || (rec && rec.test_mode)) === 'rrul' ||
+		!!(bidirPhase && bidirPhase.status) || (running && curPhase === 'bidirectional');
 
 	// 1. Idle step
 	var idleActive = running && curPhase === 'idle';
@@ -307,8 +366,8 @@ function buildStepperHtml(lv, rec) {
 		if (active) {
 			var liveRate = (lv && isFinite(Number(lv.current_mbps))) ? (fmtNum(lv.current_mbps, 1) + ' Mbps') : '—';
 			var liveRtt = (lv && lv.current_rtt_ms != null && isFinite(Number(lv.current_rtt_ms))) ? (fmtNum(lv.current_rtt_ms, 1) + ' ms') : '…';
-			main = '<div class="mono tabular" style="font-size:var(--fs-title);font-weight:600;color:var(--accent);">' + esc(liveRate) + '</div>';
-			sub = '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);">' + esc('RTT ' + liveRtt + (lv.current_ef_rtt_ms != null ? (' · EF ' + fmtNum(lv.current_ef_rtt_ms, 1) + ' ms') : '')) + '</div>';
+			main = '<div class="mono tabular" style="font-size:var(--fs-title);font-weight:600;color:var(--accent);white-space:nowrap;">' + esc(liveRate) + '</div>';
+			sub = '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);">' + esc('RTT ' + liveRtt + (lv.current_ef_rtt_ms != null ? (' · EF ' + fmtNum(lv.current_ef_rtt_ms, 1) + ' ms') : '') + (lv.current_cs1_rtt_ms != null ? (' · CS1 ' + fmtNum(lv.current_cs1_rtt_ms, 1) + ' ms') : '')) + '</div>';
 		} else if (skipped) {
 			var skipMsg = (pm && pm.reason) ? String(pm.reason) : (isUpload ? L('已跳过（未配上传源）', 'Skipped (no upload URL)') : L('已跳过', 'Skipped'));
 			main = '<div style="font-size:var(--fs-sm);font-weight:500;color:var(--ink-muted);">' + esc(skipMsg) + '</div>';
@@ -316,8 +375,8 @@ function buildStepperHtml(lv, rec) {
 		} else if (status === 'ok' && pm) {
 			var dColor = Number(pm.delta_ms) <= 15 ? 'var(--ok)' : (Number(pm.delta_ms) <= 60 ? 'var(--warn)' : 'var(--danger)');
 			main = '<div class="mono tabular" style="display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;">' +
-				'<span style="font-size:var(--fs-title);font-weight:600;color:' + dColor + ';">' + esc(fmtSignedMs(pm.delta_ms)) + '</span>' +
-				'<span style="font-size:var(--fs-xs);font-weight:500;color:var(--ink-primary);">' + esc(fmtNum(pm.mbps_avg, 1) + ' / ' + fmtNum(pm.mbps_peak, 1) + ' Mbps') + '</span>' +
+				'<span style="font-size:var(--fs-title);font-weight:600;color:' + dColor + ';white-space:nowrap;">' + esc(fmtSignedMs(pm.delta_ms)) + '</span>' +
+				'<span style="font-size:var(--fs-xs);font-weight:500;color:var(--ink-primary);white-space:nowrap;">' + esc(fmtNum(pm.mbps_avg, 1) + ' / ' + fmtNum(pm.mbps_peak, 1) + ' Mbps') + '</span>' +
 			'</div>';
 			sub = lat
 				? ('<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc('p50 ' + fmtNum(lat.p50_ms, 1) + ' · p95 ' + fmtNum(lat.p95_ms, 1) + ' · p99 ' + fmtNum(lat.p99_ms, 1) + ' ms') + '</div>')
@@ -332,10 +391,55 @@ function buildStepperHtml(lv, rec) {
 		return '<div data-bb-phase="' + phaseKey + '" style="' + phaseCardStyle(active) + '">' + head + main + sub + '</div>';
 	};
 
-	return '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;">' +
-		'<div data-bb-phase="idle" style="' + phaseCardStyle(idleActive) + '">' + idleHead + idleMain + idleSub + '</div>' +
+	// 4. Optional RRUL bidirectional phase
+	var buildBidirStep = function() {
+		var pm = bidirPhase;
+		var active = running && curPhase === 'bidirectional';
+		var status = pm ? String(pm.status || '') : '';
+		var dotCls = active ? 'is-accent' : (status === 'ok' ? (Number(pm.delta_ms) <= 15 ? 'is-ok' : (Number(pm.delta_ms) <= 60 ? 'is-warn' : 'is-danger')) : (status === 'error' ? 'is-danger' : 'is-muted'));
+		var lat = pm && pm.latency ? pm.latency : null;
+		var head = '<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">' +
+			'<span class="z-status ' + dotCls + '" style="border:none;background:transparent;padding:0;height:auto;"><span class="z-status-dot" aria-hidden="true"></span><span style="font-size:var(--fs-xs);font-weight:500;color:var(--ink-secondary);">' + esc(L('双向满载', 'Bidirectional')) + '</span></span>' +
+			buildLossTag(lat) +
+		'</div>';
+		var main, sub;
+		if (active) {
+			var liveList = lv && asArray(lv.samples);
+			var lastPt = liveList && liveList.length ? liveList[liveList.length - 1] : null;
+			var dlLive = (lv && isFinite(Number(lv.current_mbps))) ? fmtNum(lv.current_mbps, 1) : '—';
+			var ulLive = (lastPt && lastPt.phase === 'bidirectional' && lastPt.ul_mbps != null && isFinite(Number(lastPt.ul_mbps))) ? fmtNum(lastPt.ul_mbps, 1) : null;
+			var rateTxt = ulLive != null ? ('↓' + dlLive + ' ↑' + ulLive + ' Mbps') : (dlLive + ' Mbps');
+			var liveRtt = (lv && lv.current_rtt_ms != null && isFinite(Number(lv.current_rtt_ms))) ? (fmtNum(lv.current_rtt_ms, 1) + ' ms') : '…';
+			main = '<div class="mono tabular" style="font-size:var(--fs-title);font-weight:600;color:var(--accent);white-space:nowrap;">' + esc(rateTxt) + '</div>';
+			sub = '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);">' + esc('RTT ' + liveRtt + (lv.current_ef_rtt_ms != null ? (' · EF ' + fmtNum(lv.current_ef_rtt_ms, 1)) : '') + (lv.current_cs1_rtt_ms != null ? (' · CS1 ' + fmtNum(lv.current_cs1_rtt_ms, 1)) : '') + ' ms') + '</div>';
+		} else if (status === 'skipped') {
+			var skipMsg = (pm && pm.reason) ? String(pm.reason) : L('已跳过（需上下行源）', 'Skipped (needs DL+UL)');
+			main = '<div style="font-size:var(--fs-sm);font-weight:500;color:var(--ink-muted);">' + esc(skipMsg) + '</div>';
+			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc(L('需要同时配置下载与上传 URL', 'Requires both download & upload URLs')) + '</div>';
+		} else if (status === 'ok' && pm) {
+			var dColor = Number(pm.delta_ms) <= 15 ? 'var(--ok)' : (Number(pm.delta_ms) <= 60 ? 'var(--warn)' : 'var(--danger)');
+			main = '<div class="mono tabular" style="display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;">' +
+				'<span style="font-size:var(--fs-title);font-weight:600;color:' + dColor + ';white-space:nowrap;">' + esc(fmtSignedMs(pm.delta_ms)) + '</span>' +
+				'<span style="font-size:var(--fs-xs);font-weight:500;color:var(--ink-primary);white-space:nowrap;">' + esc('↓' + fmtNum(pm.dl_mbps_avg, 1) + ' ↑' + fmtNum(pm.ul_mbps_avg, 1) + ' Mbps') + '</span>' +
+			'</div>';
+			sub = lat
+				? ('<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc('p50 ' + fmtNum(lat.p50_ms, 1) + ' · p95 ' + fmtNum(lat.p95_ms, 1) + ' · p99 ' + fmtNum(lat.p99_ms, 1) + ' ms') + '</div>')
+				: '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);">—</div>';
+		} else if (status === 'error' || status === 'unsatisfied') {
+			main = '<div style="font-size:var(--fs-sm);font-weight:500;color:var(--danger);">' + esc(status === 'error' ? L('阶段失败', 'Phase Error') : L('未满载', 'Unsaturated')) + '</div>';
+			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(pm.reason || '') + '">' + esc(pm.reason || '—') + '</div>';
+		} else {
+			main = '<div class="mono tabular" style="font-size:var(--fs-title);font-weight:600;color:var(--ink-muted);">—</div>';
+			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc(running ? L('排队中', 'Queued') : L('RRUL 双向并发压测', 'RRUL simultaneous load')) + '</div>';
+		}
+		return '<div class="zora-bb-step-span" data-bb-phase="bidirectional" style="' + phaseCardStyle(active) + '">' + head + main + sub + '</div>';
+	};
+
+	return '<div class="zora-bb-stepper' + (showBidir ? ' is-rrul' : '') + '">' +
+		'<div class="zora-bb-step-span" data-bb-phase="idle" style="' + phaseCardStyle(idleActive) + '">' + idleHead + idleMain + idleSub + '</div>' +
 		buildLoadStep('download', '下载满载', 'Download Load', dlPhase, running && curPhase === 'download', false) +
 		buildLoadStep('upload', '上传满载', 'Upload Load', ulPhase, running && curPhase === 'upload', true) +
+		(showBidir ? buildBidirStep() : '') +
 	'</div>';
 }
 
@@ -345,7 +449,7 @@ function buildWaveformHtml(samples, idleP50, host) {
 	var rttTop = 8, rttBot = 84, rttH = rttBot - rttTop;
 	var rateTop = 90, rateBot = 124, rateH = rateBot - rateTop;
 
-	var hasEf = false, maxRtt = 40, maxMbps = 10, maxT = 1000;
+	var hasEf = false, hasCs1 = false, maxRtt = 40, maxMbps = 10, maxT = 1000;
 	if (isFinite(Number(idleP50)) && Number(idleP50) > 0) maxRtt = Math.max(maxRtt, Number(idleP50) * 1.4);
 	list.forEach(function(s) {
 		var t = Number(s.t_ms); if (t > maxT) maxT = t;
@@ -354,7 +458,13 @@ function buildWaveformHtml(samples, idleP50, host) {
 			hasEf = true;
 			var ef = Number(s.ef_rtt_ms); if (ef > maxRtt) maxRtt = ef;
 		}
+		if (s.cs1_rtt_ms != null && isFinite(Number(s.cs1_rtt_ms))) {
+			hasCs1 = true;
+			var cs1 = Number(s.cs1_rtt_ms); if (cs1 > maxRtt) maxRtt = cs1;
+		}
 		var m = Number(s.mbps); if (isFinite(m) && m > maxMbps) maxMbps = m;
+		var um = (s.ul_mbps != null && isFinite(Number(s.ul_mbps))) ? Number(s.ul_mbps) : 0;
+		if (um > maxMbps) maxMbps = um;
 	});
 	maxRtt = Math.ceil(maxRtt * 1.12 / 5) * 5;
 	maxMbps = Math.ceil(maxMbps * 1.12 / 10) * 10;
@@ -367,6 +477,7 @@ function buildWaveformHtml(samples, idleP50, host) {
 	var barsSvg = '';
 	var cs0Pts = [];
 	var efPts = [];
+	var cs1Pts = [];
 	var chartMeta = [];
 
 	if (list.length > 0) {
@@ -381,6 +492,7 @@ function buildWaveformHtml(samples, idleP50, host) {
 			if (sA.warmup) fill = 'color-mix(in srgb, var(--warn) 11%, transparent)';
 			else if (sA.phase === 'download') fill = 'color-mix(in srgb, var(--accent) 6%, transparent)';
 			else if (sA.phase === 'upload') fill = 'color-mix(in srgb, var(--wg-color) 7%, transparent)';
+			else if (sA.phase === 'bidirectional') fill = 'color-mix(in srgb, var(--ok) 7%, transparent)';
 			if (fill) bgBands += '<rect x="' + bx.toFixed(1) + '" y="' + rttTop + '" width="' + bw.toFixed(1) + '" height="' + rttH + '" fill="' + fill + '"/>';
 		};
 		for (var i = 1; i <= list.length; i++) {
@@ -396,12 +508,26 @@ function buildWaveformHtml(samples, idleP50, host) {
 			var px = toX(Number(s.t_ms));
 			var rVal = (s.rtt_ms != null && isFinite(Number(s.rtt_ms))) ? Number(s.rtt_ms) : null;
 			var efVal = (s.ef_rtt_ms != null && isFinite(Number(s.ef_rtt_ms))) ? Number(s.ef_rtt_ms) : null;
+			var cs1Val = (s.cs1_rtt_ms != null && isFinite(Number(s.cs1_rtt_ms))) ? Number(s.cs1_rtt_ms) : null;
 			var mVal = (s.mbps != null && isFinite(Number(s.mbps))) ? Math.max(0, Number(s.mbps)) : 0;
+			var ulVal = (s.ul_mbps != null && isFinite(Number(s.ul_mbps))) ? Math.max(0, Number(s.ul_mbps)) : 0;
 			var pyCs0 = rVal != null ? toRttY(rVal) : null;
 			var pyEf = efVal != null ? toRttY(efVal) : null;
+			var pyCs1 = cs1Val != null ? toRttY(cs1Val) : null;
 			if (pyCs0 != null) cs0Pts.push(px.toFixed(1) + ',' + pyCs0.toFixed(1));
 			if (pyEf != null) efPts.push(px.toFixed(1) + ',' + pyEf.toFixed(1));
-			if (mVal > 0.05) {
+			if (pyCs1 != null) cs1Pts.push(px.toFixed(1) + ',' + pyCs1.toFixed(1));
+			if (s.phase === 'bidirectional' && (mVal > 0.05 || ulVal > 0.05)) {
+				var halfW = Math.max(1.5, barW * 0.48);
+				if (mVal > 0.05) {
+					var dlH = Math.max(1.5, toRateH(mVal));
+					barsSvg += '<rect x="' + (px - halfW).toFixed(1) + '" y="' + (rateBot - dlH).toFixed(1) + '" width="' + halfW.toFixed(1) + '" height="' + dlH.toFixed(1) + '" rx="1" fill="var(--accent)" opacity="0.68"/>';
+				}
+				if (ulVal > 0.05) {
+					var ulH = Math.max(1.5, toRateH(ulVal));
+					barsSvg += '<rect x="' + (px + 0.3).toFixed(1) + '" y="' + (rateBot - ulH).toFixed(1) + '" width="' + halfW.toFixed(1) + '" height="' + ulH.toFixed(1) + '" rx="1" fill="var(--wg-color)" opacity="0.72"/>';
+				}
+			} else if (mVal > 0.05) {
 				var bh = Math.max(1.5, toRateH(mVal));
 				var bFill = s.phase === 'upload' ? 'var(--wg-color)' : 'var(--accent)';
 				barsSvg += '<rect x="' + (px - barW / 2).toFixed(1) + '" y="' + (rateBot - bh).toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="1" fill="' + bFill + '" opacity="0.68"/>';
@@ -413,9 +539,12 @@ function buildWaveformHtml(samples, idleP50, host) {
 				warmup: !!s.warmup,
 				rtt_ms: rVal,
 				ef_rtt_ms: efVal,
+				cs1_rtt_ms: cs1Val,
 				mbps: mVal,
+				ul_mbps: ulVal,
 				yCs0: pyCs0,
-				yEf: pyEf
+				yEf: pyEf,
+				yCs1: pyCs1
 			});
 		});
 	}
@@ -428,38 +557,43 @@ function buildWaveformHtml(samples, idleP50, host) {
 		baseLineSvg = '<line x1="' + x0 + '" y1="' + by.toFixed(1) + '" x2="' + x1 + '" y2="' + by.toFixed(1) + '" stroke="var(--ink-muted)" stroke-width="1" stroke-dasharray="3 3" opacity="0.7"/>';
 	}
 
-	var emptySvg = !list.length
-		? ('<text x="280" y="68" text-anchor="middle" style="font-size:var(--fs-xs);fill:var(--ink-muted);">' +
-			esc(L('点击「开始测速」采集实时 CS0 / EF 延迟与速率波形', 'Click Start Test to capture live CS0 / EF latency and throughput waveform')) +
-		'</text>')
+	var emptyOverlayHtml = !list.length
+		? ('<div class="zora-bb-chart-empty">' +
+			esc(L('点击「开始测速」采集实时 CS0 / EF / CS1 延迟与速率波形', 'Click Start Test to capture live CS0 / EF / CS1 latency & throughput waveform')) +
+		'</div>')
 		: '';
 
-	var svgHtml = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" data-bb-chart-svg="1" style="display:block;width:100%;height:auto;overflow:visible;" role="img" aria-label="' + esc(L('延迟与吞吐双轨波形图', 'Dual-track latency and throughput waveform')) + '">' +
+	var svgHtml = '<svg class="zora-bb-chart-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" width="100%" data-bb-chart-svg="1" style="overflow:visible;" role="img" aria-label="' + esc(L('延迟与吞吐三轨波形图', 'Three-track latency and throughput waveform')) + '">' +
 		bgBands +
 		'<line x1="' + x0 + '" y1="86" x2="' + x1 + '" y2="86" stroke="var(--hairline)" stroke-width="1"/>' +
 		baseLineSvg +
 		barsSvg +
+		(cs1Pts.length > 1 ? '<polyline data-bb-line-cs1="1" fill="none" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="4 2" stroke-linecap="round" stroke-linejoin="round" points="' + cs1Pts.join(' ') + '"/>' : '') +
 		(cs0Pts.length > 1 ? '<polyline data-bb-line-cs0="1" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="' + cs0Pts.join(' ') + '"/>' : '') +
 		(efPts.length > 1 ? '<polyline data-bb-line-ef="1" fill="none" stroke="var(--ok)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="' + efPts.join(' ') + '"/>' : '') +
 		'<line data-bb-crosshair="1" x1="0" y1="' + rttTop + '" x2="0" y2="' + rateBot + '" stroke="var(--ink-muted)" stroke-width="1" stroke-dasharray="2 2" style="display:none;"/>' +
+		'<circle data-bb-dot-cs1="1" cx="0" cy="0" r="3" fill="var(--warn)" stroke="var(--surface-pure)" stroke-width="1.2" style="display:none;"/>' +
 		'<circle data-bb-dot-cs0="1" cx="0" cy="0" r="3" fill="var(--accent)" stroke="var(--surface-pure)" stroke-width="1.2" style="display:none;"/>' +
 		'<circle data-bb-dot-ef="1" cx="0" cy="0" r="3" fill="var(--ok)" stroke="var(--surface-pure)" stroke-width="1.2" style="display:none;"/>' +
-		emptySvg +
 	'</svg>';
 
 	var legendHtml = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;font-size:var(--fs-xs);color:var(--ink-muted);">' +
 		'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
 			'<span style="display:inline-flex;align-items:center;gap:4px;"><span style="display:inline-block;width:10px;height:2px;border-radius:1px;background:var(--accent);"></span><span>' + esc(L('CS0 延迟', 'CS0 RTT')) + '</span></span>' +
-			(hasEf ? '<span style="display:inline-flex;align-items:center;gap:4px;"><span style="display:inline-block;width:10px;height:2px;border-radius:1px;background:var(--ok);"></span><span>' + esc(L('EF 优先延迟', 'EF Priority RTT')) + '</span></span>' : '') +
+			(hasEf ? '<span style="display:inline-flex;align-items:center;gap:4px;"><span style="display:inline-block;width:10px;height:2px;border-radius:1px;background:var(--ok);"></span><span>' + esc(L('EF 优先', 'EF Priority')) + '</span></span>' : '') +
+			(hasCs1 ? '<span style="display:inline-flex;align-items:center;gap:4px;"><span style="display:inline-block;width:10px;height:0;border-top:2px dashed var(--warn);"></span><span>' + esc(L('CS1 后台', 'CS1 Bulk')) + '</span></span>' : '') +
 			'<span style="display:inline-flex;align-items:center;gap:4px;"><span style="display:inline-block;width:8px;height:6px;border-radius:1px;background:var(--accent);opacity:0.7;"></span><span>' + esc(L('下载', 'DL')) + '</span><span style="display:inline-block;width:8px;height:6px;border-radius:1px;background:var(--wg-color);opacity:0.75;margin-left:2px;"></span><span>' + esc(L('上传 Mbps', 'UL Mbps')) + '</span></span>' +
 		'</div>' +
 		'<span class="mono tabular">' + esc('0–' + maxRtt + ' ms · 0–' + maxMbps + ' Mbps') + '</span>' +
 	'</div>';
 
-	return '<div data-bb-chart-wrap="1" style="position:relative;border-radius:14px;background:var(--surface-recessed);border:1px solid var(--hairline);padding:8px 10px;">' +
+	return '<div class="zora-bb-chart-wrap" data-bb-chart-wrap="1">' +
 		legendHtml +
-		svgHtml +
-		'<div data-bb-tooltip="1" hidden style="position:absolute;top:28px;left:12px;pointer-events:none;background:var(--surface-pure);border:1px solid var(--hairline-strong);border-radius:10px;padding:5px 8px;font-size:var(--fs-xs);color:var(--ink-primary);box-shadow:var(--well-shadow);white-space:nowrap;z-index:5;"></div>' +
+		'<div class="zora-bb-chart-stage">' +
+			svgHtml +
+			emptyOverlayHtml +
+		'</div>' +
+		'<div data-bb-tooltip="1" hidden style="position:absolute;top:28px;left:8px;pointer-events:none;background:var(--surface-pure);border:1px solid var(--hairline-strong);border-radius:10px;padding:5px 8px;font-size:var(--fs-xs);color:var(--ink-primary);box-shadow:var(--well-shadow);white-space:nowrap;z-index:5;"></div>' +
 	'</div>';
 }
 
@@ -477,7 +611,7 @@ function buildScenariosHtml(lv, rec) {
 			'<span style="font-size:var(--fs-xs);font-weight:600;color:' + info.color + ';flex-shrink:0;">' + esc(info.short) + '</span>' +
 		'</div>';
 	}).join('');
-	return '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;">' + cells + '</div>';
+	return '<div class="zora-bb-scenarios">' + cells + '</div>';
 }
 
 function buildDscpProofHtml(lv, rec) {
@@ -485,48 +619,70 @@ function buildDscpProofHtml(lv, rec) {
 	var tone = dscp ? dscpTone(dscp.status) : 'is-muted';
 	var summary = (dscp && dscp.summary) ? String(dscp.summary) : L('DSCP 队列验证将在测速时自动探测 WAN QoS 优先级', 'DSCP queue verification runs automatically during benchmarks');
 	var metricsHtml = '';
-	if (dscp && dscp.nft_applied) {
-		var pktTxt = 'NFT ' + Number(dscp.nft_tagged_packets || 0) + ' pkt · 1:11 +' + Number(dscp.voice_qdisc_delta_pkts || 0) + ' pkt';
-		metricsHtml += '<span class="z-tag is-mono tabular">' + esc(pktTxt) + '</span>';
+	if (dscp) {
+		var hasCs1Delta = dscp.cs1_delta_ms != null && isFinite(Number(dscp.cs1_delta_ms));
+		var hasEfDelta = dscp.ef_loaded_p50_ms > 0 || dscp.status === 'verified' || hasCs1Delta;
+		if (hasEfDelta) {
+			metricsHtml += '<span class="z-tag is-mono tabular">' + esc('EF ' + fmtSignedMs(dscp.ef_delta_ms)) + '</span>';
+			metricsHtml += '<span class="z-tag is-mono tabular">' + esc('CS0 ' + fmtSignedMs(dscp.cs0_delta_ms)) + '</span>';
+			if (hasCs1Delta) {
+				metricsHtml += '<span class="z-tag is-mono tabular">' + esc('CS1 ' + fmtSignedMs(dscp.cs1_delta_ms)) + '</span>';
+			}
+		} else if (dscp.benefit_ms != null && isFinite(Number(dscp.benefit_ms)) && Math.abs(Number(dscp.benefit_ms)) >= 0.1) {
+			var b = Number(dscp.benefit_ms);
+			metricsHtml += '<span class="z-tag is-mono tabular">' + esc('EF ' + (b >= 0 ? ('-' + b.toFixed(1)) : ('+' + Math.abs(b).toFixed(1))) + ' ms') + '</span>';
+		}
+		if (dscp.nft_applied) {
+			var qdiscTxt = '1:11 +' + Number(dscp.voice_qdisc_delta_pkts || 0);
+			if (Number(dscp.bulk_qdisc_delta_pkts || 0) > 0 || hasCs1Delta) {
+				qdiscTxt += ' · 1:15 +' + Number(dscp.bulk_qdisc_delta_pkts || 0);
+			}
+			metricsHtml += '<span class="z-tag is-mono tabular">' + esc(qdiscTxt + ' pkt') + '</span>';
+		}
 	}
-	if (dscp && dscp.benefit_ms != null && isFinite(Number(dscp.benefit_ms)) && Math.abs(Number(dscp.benefit_ms)) >= 0.1) {
-		var b = Number(dscp.benefit_ms);
-		metricsHtml += '<span class="z-tag is-mono tabular">' + esc('EF ' + (b >= 0 ? ('-' + b.toFixed(1)) : ('+' + Math.abs(b).toFixed(1))) + ' ms') + '</span>';
-	}
-	return '<div data-bb-dscp-bar="1" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:12px;background:var(--surface-recessed);border:1px solid var(--hairline);">' +
-		'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1;">' +
-			'<span class="z-status ' + tone + '" style="border:none;background:transparent;padding:0;height:auto;max-width:100%;"><span class="z-status-dot" aria-hidden="true"></span><span style="font-size:var(--fs-xs);font-weight:500;color:var(--ink-secondary);white-space:normal;line-height:1.35;">' + esc(summary) + '</span></span>' +
-			metricsHtml +
+	return '<div class="zora-bb-dscp ' + tone + '" data-bb-dscp-bar="1">' +
+		'<div class="zora-bb-dscp-main">' +
+			'<span class="z-status-dot" aria-hidden="true"></span><span>' + esc(summary) + '</span>' +
 		'</div>' +
-		'<button type="button" class="btn-ghost is-xs is-bare is-accent-txt" data-bb-open-settings="1" style="flex-shrink:0;">' + esc(L('配置与历史 →', 'Config & History →')) + '</button>' +
+		(metricsHtml ? '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;">' + metricsHtml + '</div>' : '') +
 	'</div>';
 }
 
-function buildAdviceOrErrorHtml(lv, rec) {
+function buildFooterHtml(lv, rec) {
+	var errHtml = '';
 	if (lv && lv.phase === 'error' && lv.error) {
-		return '<div class="z-banner is-compact is-danger"><span class="z-banner-dot" aria-hidden="true"></span><div class="z-banner-body">' + esc(lv.error) + '</div></div>';
+		errHtml = '<div class="z-banner is-compact is-danger"><span class="z-banner-dot" aria-hidden="true"></span><div class="z-banner-body">' + esc(lv.error) + '</div></div>';
 	}
-	if (!lv || lv.running || !rec) return '';
-	var warns = asArray(rec.warnings).filter(Boolean);
-	var advice = asArray(rec.advice).filter(Boolean);
-	var msg = advice[0] || warns[0] || '';
-	if (!msg) return '';
-	var bCls = warns.length && !advice.length ? 'is-warn' : 'is-info';
-	return '<div class="z-banner is-compact ' + bCls + '"><span class="z-banner-dot" aria-hidden="true"></span><div class="z-banner-body">' + esc(msg) + '</div></div>';
+	var noteMsg = '';
+	var isWarn = false;
+	if (lv && !lv.running && rec) {
+		var warns = asArray(rec.warnings).filter(Boolean);
+		var advice = asArray(rec.advice).filter(Boolean);
+		noteMsg = advice[0] || warns[0] || '';
+		isWarn = !advice.length && !!warns.length;
+	}
+	var noteHtml = noteMsg
+		? ('<div style="flex:1 1 200px;min-width:0;font-size:var(--fs-xs);line-height:1.4;color:' + (isWarn ? 'var(--warn)' : 'var(--ink-secondary)') + ';">' + esc(noteMsg) + '</div>')
+		: '';
+	return errHtml +
+		'<div class="zora-bb-foot">' +
+			noteHtml +
+			'<button type="button" class="btn-ghost is-xs is-bare is-accent-txt" data-bb-open-settings="1" style="flex-shrink:0;margin-left:auto;">' + esc(L('配置与历史 →', 'Config & History →')) + '</button>' +
+		'</div>';
 }
 
-function buildLiveRegionHtml(lv, host) {
+function buildLiveRegionHtml(lv, host, activeMode) {
 	var rec = (lv && !lv.running && lv.last_result) ? lv.last_result : null;
 	var samples = (lv && asArray(lv.samples).length) ? lv.samples : (rec ? asArray(rec.samples) : []);
 	var idleP50 = (lv && lv.idle && isFinite(Number(lv.idle.p50_ms)))
 		? Number(lv.idle.p50_ms)
 		: ((rec && rec.idle && isFinite(Number(rec.idle.p50_ms))) ? Number(rec.idle.p50_ms) : 0);
-	return '<div style="display:flex;flex-direction:column;gap:8px;">' +
-		buildStepperHtml(lv, rec) +
+	return '<div style="display:flex;flex-direction:column;gap:8px;min-width:0;">' +
+		buildStepperHtml(lv, rec, activeMode) +
 		buildWaveformHtml(samples, idleP50, host) +
 		buildScenariosHtml(lv, rec) +
 		buildDscpProofHtml(lv, rec) +
-		buildAdviceOrErrorHtml(lv, rec) +
+		buildFooterHtml(lv, rec) +
 	'</div>';
 }
 
@@ -556,7 +712,7 @@ function updatePill(pill, lv) {
 
 function syncActionButton(btn, running) {
 	if (!btn) return;
-	var nextCls = running ? 'btn-tactile is-danger-soft is-sm' : 'btn-tactile is-primary is-sm';
+	var nextCls = running ? 'btn-tactile is-danger-soft' : 'btn-tactile is-primary';
 	if (btn.className !== nextCls) btn.className = nextCls;
 	btn.setAttribute('data-bb-action', running ? 'stop' : 'start');
 	var label = running ? L('停止', 'Stop') : L('开始测速', 'Start Test');
@@ -577,6 +733,7 @@ function bindChartHover(box, host) {
 	var line = wrap.querySelector('[data-bb-crosshair="1"]');
 	var dotCs0 = wrap.querySelector('[data-bb-dot-cs0="1"]');
 	var dotEf = wrap.querySelector('[data-bb-dot-ef="1"]');
+	var dotCs1 = wrap.querySelector('[data-bb-dot-cs1="1"]');
 	if (!svg || !tip) return;
 
 	var onMove = function(ev) {
@@ -613,21 +770,40 @@ function bindChartHover(box, host) {
 				dotEf.style.display = 'none';
 			}
 		}
+		if (dotCs1) {
+			if (best.yCs1 != null) {
+				dotCs1.setAttribute('cx', best.x.toFixed(1));
+				dotCs1.setAttribute('cy', best.yCs1.toFixed(1));
+				dotCs1.style.display = '';
+			} else {
+				dotCs1.style.display = 'none';
+			}
+		}
 		var bits = [(best.t_ms / 1000).toFixed(1) + 's'];
 		if (best.rtt_ms != null) bits.push('CS0 ' + best.rtt_ms.toFixed(1) + ' ms');
 		if (best.ef_rtt_ms != null) bits.push('EF ' + best.ef_rtt_ms.toFixed(1) + ' ms');
-		if (best.mbps > 0.05) bits.push(best.mbps.toFixed(1) + ' Mbps');
+		if (best.cs1_rtt_ms != null) bits.push('CS1 ' + best.cs1_rtt_ms.toFixed(1) + ' ms');
+		if (best.phase === 'bidirectional' && (best.mbps > 0.05 || best.ul_mbps > 0.05)) {
+			bits.push('↓' + best.mbps.toFixed(1) + ' ↑' + (best.ul_mbps || 0).toFixed(1) + ' Mbps');
+		} else if (best.mbps > 0.05) {
+			bits.push(best.mbps.toFixed(1) + ' Mbps');
+		}
 		if (best.warmup) bits.push(L('预热', 'Warm-up'));
 		tip.textContent = bits.join(' · ');
 		tip.hidden = false;
-		var pctX = Math.max(4, Math.min(72, (best.x / 560) * 100));
-		tip.style.left = pctX.toFixed(1) + '%';
+		var wrapRect = wrap.getBoundingClientRect ? wrap.getBoundingClientRect() : rect;
+		var wrapW = wrap.clientWidth || (wrapRect && wrapRect.width) || rect.width || 320;
+		var tipW = tip.offsetWidth || 160;
+		var cursorX = (rect.left - wrapRect.left) + (best.x / 560) * rect.width;
+		var left = Math.max(8, Math.min(Math.max(8, wrapW - tipW - 8), cursorX - tipW / 2));
+		tip.style.left = Math.round(left) + 'px';
 	};
 	var onLeave = function() {
 		tip.hidden = true;
 		if (line) line.style.display = 'none';
 		if (dotCs0) dotCs0.style.display = 'none';
 		if (dotEf) dotEf.style.display = 'none';
+		if (dotCs1) dotCs1.style.display = 'none';
 	};
 	wrap.addEventListener('pointermove', onMove);
 	wrap.addEventListener('mousemove', onMove);
@@ -652,6 +828,9 @@ function buildComparisonHtml(items, cmpIds) {
 	var dlMbpsDiff = Number((after.download && after.download.mbps_avg) || 0) - Number((before.download && before.download.mbps_avg) || 0);
 	var ulOk = before.upload && before.upload.status === 'ok' && after.upload && after.upload.status === 'ok';
 	var ulDeltaDiff = ulOk ? (Number(after.upload.delta_ms || 0) - Number(before.upload.delta_ms || 0)) : null;
+	var hasBidir = !!((before.bidirectional && before.bidirectional.status === 'ok') || (after.bidirectional && after.bidirectional.status === 'ok'));
+	var bidirOk = before.bidirectional && before.bidirectional.status === 'ok' && after.bidirectional && after.bidirectional.status === 'ok';
+	var bidirDeltaDiff = bidirOk ? (Number(after.bidirectional.delta_ms || 0) - Number(before.bidirectional.delta_ms || 0)) : null;
 	var rpmDiff = Number(after.rpm_loaded || 0) - Number(before.rpm_loaded || 0);
 
 	var row = function(label, bVal, aVal, diffTxt, diffCol) {
@@ -667,6 +846,13 @@ function buildComparisonHtml(items, cmpIds) {
 		if (!r || !r.upload || r.upload.status !== 'ok') return esc(L('已跳过', 'Skipped'));
 		return esc(fmtSignedMs(r.upload.delta_ms) + ' · ' + fmtNum(r.upload.mbps_avg, 1) + ' Mbps');
 	};
+	var fmtBidir = function(r) {
+		if (!r || !r.bidirectional || r.bidirectional.status !== 'ok') return esc('—');
+		return esc(fmtSignedMs(r.bidirectional.delta_ms) + ' · ↓' + fmtNum(r.bidirectional.dl_mbps_avg, 1) + ' ↑' + fmtNum(r.bidirectional.ul_mbps_avg, 1) + 'M');
+	};
+	var modeTag = function(r) {
+		return normalizeTestMode(r && r.test_mode) === 'rrul' ? ' · RRUL' : '';
+	};
 	var fmtDscp = function(r) {
 		var d = r && r.dscp;
 		if (!d) return '—';
@@ -678,9 +864,9 @@ function buildComparisonHtml(items, cmpIds) {
 		'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
 			'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
 				'<strong style="font-size:var(--fs-base);font-weight:600;color:var(--ink-primary);">' + esc(L('QoS 调优前后对比', 'Before / After QoS Comparison')) + '</strong>' +
-				'<span class="z-tag is-mono">' + esc(fmtTs(before.ts) + (before.note ? (' · ' + before.note) : '')) + '</span>' +
+				'<span class="z-tag is-mono">' + esc(fmtTs(before.ts) + modeTag(before) + (before.note ? (' · ' + before.note) : '')) + '</span>' +
 				'<span style="font-size:var(--fs-xs);color:var(--ink-muted);">→</span>' +
-				'<span class="z-tag is-mono">' + esc(fmtTs(after.ts) + (after.note ? (' · ' + after.note) : '')) + '</span>' +
+				'<span class="z-tag is-mono">' + esc(fmtTs(after.ts) + modeTag(after) + (after.note ? (' · ' + after.note) : '')) + '</span>' +
 			'</div>' +
 			'<button type="button" class="btn-ghost is-xs" id="zora-bb-cmp-clear">' + esc(L('清除对比', 'Clear Compare')) + '</button>' +
 		'</div>' +
@@ -694,6 +880,7 @@ function buildComparisonHtml(items, cmpIds) {
 		row(L('空闲延迟 p50', 'Idle p50'), esc(fmtNum(before.idle && before.idle.p50_ms, 1) + ' ms'), esc(fmtNum(after.idle && after.idle.p50_ms, 1) + ' ms'), fmtSignedMs(idleDiff), deltaColor(idleDiff, true)) +
 		row(L('下载 +Δ · 速率', 'DL +Δ · Rate'), esc(fmtSignedMs(before.download && before.download.delta_ms) + ' · ' + fmtNum(before.download && before.download.mbps_avg, 1) + ' Mbps'), esc(fmtSignedMs(after.download && after.download.delta_ms) + ' · ' + fmtNum(after.download && after.download.mbps_avg, 1) + ' Mbps'), fmtSignedMs(dlDeltaDiff) + ' / ' + (dlMbpsDiff >= 0 ? '+' : '') + dlMbpsDiff.toFixed(1) + 'M', deltaColor(dlDeltaDiff, true)) +
 		row(L('上传 +Δ · 速率', 'UL +Δ · Rate'), fmtUl(before), fmtUl(after), ulDeltaDiff != null ? fmtSignedMs(ulDeltaDiff) : '—', ulDeltaDiff != null ? deltaColor(ulDeltaDiff, true) : 'var(--ink-muted)') +
+		(hasBidir ? row(L('双向 +Δ · 速率', 'Bidir +Δ · Rate'), fmtBidir(before), fmtBidir(after), bidirDeltaDiff != null ? fmtSignedMs(bidirDeltaDiff) : '—', bidirDeltaDiff != null ? deltaColor(bidirDeltaDiff, true) : 'var(--ink-muted)') : '') +
 		row(L('满载 RPM', 'Loaded RPM'), esc(String(Math.round(Number(before.rpm_loaded || 0)))), esc(String(Math.round(Number(after.rpm_loaded || 0)))), (rpmDiff >= 0 ? '+' : '') + Math.round(rpmDiff), deltaColor(rpmDiff, false)) +
 		row(L('DSCP 队列验证', 'DSCP Proof'), esc(fmtDscp(before)), esc(fmtDscp(after)), after.dscp ? String(after.dscp.status || '—') : '—', after.dscp && after.dscp.status === 'verified' ? 'var(--ok)' : 'var(--ink-secondary)') +
 	'</div>';
@@ -704,6 +891,8 @@ function buildComparisonHtml(items, cmpIds) {
 return baseclass.extend({
 	id: MODULE_ID,
 	widgetId: WIDGET_ID,
+	defW: 6,
+	defH: 3,
 	defaultScope: 'remote',
 
 	_stopLivePoll: function(host) {
@@ -747,6 +936,7 @@ return baseclass.extend({
 		var d = host && host.data && host.data.bufferbloat;
 		if (!box || !d || !d.available) return;
 		var lv = d.live || {};
+		var activeMode = resolveTestMode(d, lv);
 		updatePill(pill, lv);
 
 		var headSlot = box.querySelector ? box.querySelector('[data-bb-live-head="1"]') : null;
@@ -758,9 +948,19 @@ return baseclass.extend({
 		var sel = box.querySelector ? box.querySelector('[data-bb-preset="1"]') : null;
 		if (sel) sel.disabled = !!lv.running;
 
+		if (box.querySelectorAll) {
+			box.querySelectorAll('[data-bb-mode]').forEach(function(mb) {
+				var isAct = mb.getAttribute('data-bb-mode') === activeMode;
+				if (mb.classList && mb.classList.toggle) mb.classList.toggle('is-active', isAct);
+				else mb.className = 'seg-btn' + (isAct ? ' is-active' : '');
+				mb.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+				mb.disabled = !!lv.running;
+			});
+		}
+
 		var region = box.querySelector ? box.querySelector('[data-bb-live-region="1"]') : null;
 		if (region) {
-			region.innerHTML = buildLiveRegionHtml(lv, host);
+			region.innerHTML = buildLiveRegionHtml(lv, host, activeMode);
 			bindChartHover(region, host);
 		}
 	},
@@ -814,7 +1014,8 @@ return baseclass.extend({
 		}
 
 		var srcId = (sel && sel.value) || (d && d.config && d.config.preset_id) || (d && d.live && d.live.preset_id) || '';
-		var payload = srcId ? { source_id: srcId } : {};
+		var activeMode = resolveTestMode(d, d && d.live);
+		var payload = srcId ? { source_id: srcId, test_mode: activeMode } : { test_mode: activeMode };
 		Promise.resolve(zrpc.callModuleWrite(MODULE_ID, 'run_start', JSON.stringify(payload))).then(function(res) {
 			if (res && (res.success === false || (res.data && res.data.ok === false))) {
 				throw new Error(responseError(res, L('启动测速失败', 'Failed to start benchmark')));
@@ -831,6 +1032,38 @@ return baseclass.extend({
 			toast(L('启动测速失败: ', 'Start failed: ') + ((err && err.message) || ''), 'danger');
 		}).finally(function() {
 			if (btn) btn.disabled = false;
+		});
+	},
+
+	_handleModeChange: function(host, btn) {
+		var self = this;
+		var d = host && host.data && host.data.bufferbloat;
+		if (!btn || (d && d.live && d.live.running)) return;
+		var nextMode = normalizeTestMode(btn.getAttribute('data-bb-mode'));
+		var prevMode = resolveTestMode(d, d && d.live);
+		if (nextMode === prevMode) return;
+		if (d) {
+			if (!d.config) d.config = {};
+			d.config.test_mode = nextMode;
+		}
+		self._patchLive(host);
+		if (typeof zrpc.callModuleWrite !== 'function') return;
+		Promise.resolve(zrpc.callModuleWrite(MODULE_ID, 'config_set', JSON.stringify({ test_mode: nextMode }))).then(function(res) {
+			if (res && (res.success === false || (res.data && res.data.ok === false))) {
+				throw new Error(responseError(res, L('切换测速模式失败', 'Failed to switch mode')));
+			}
+			var body = unwrapRes(res);
+			if (d) {
+				if (body && body.config) d.config = body.config;
+				else if (d.config) d.config.test_mode = nextMode;
+				if (body && Array.isArray(body.presets)) d.presets = body.presets;
+			}
+			self._patchLive(host);
+			toast(nextMode === 'rrul' ? L('已切换为 RRUL 双向三轨模式', 'Switched to RRUL bidirectional mode') : L('已切换为标准测速模式', 'Switched to Standard mode'), 'ok');
+		}).catch(function(err) {
+			if (d && d.config) d.config.test_mode = prevMode;
+			self._patchLive(host);
+			toast(L('切换测速模式失败: ', 'Switch mode failed: ') + ((err && err.message) || ''), 'danger');
 		});
 	},
 
@@ -895,6 +1128,7 @@ return baseclass.extend({
 	},
 
 	renderCard: function(host) {
+		ensureBbStyles();
 		var self = this;
 		var box = byHostId(host, 'zora-ext-' + WIDGET_ID + '-body');
 		var pill = byHostId(host, 'zora-ext-' + WIDGET_ID + '-pill');
@@ -920,6 +1154,7 @@ return baseclass.extend({
 		var lv = d.live || {};
 		var sources = allSourcesList(d.presets, d.config);
 		var activePreset = String((d.config && d.config.preset_id) || lv.preset_id || lv.source_id || (sources[0] && sources[0].id) || '');
+		var activeMode = resolveTestMode(d, lv);
 		var sig = sourcesSig(sources);
 
 		// Preserve existing DOM shell & <select> when already mounted with same source list
@@ -941,17 +1176,21 @@ return baseclass.extend({
 
 		box._bbSourcesSig = sig;
 		box.innerHTML =
-			'<div data-bb-shell="1" style="display:flex;flex-direction:column;gap:10px;">' +
-				'<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
-					'<div data-bb-live-head="1" style="min-width:0;flex:1;">' + buildHeadSummaryHtml(lv) + '</div>' +
-					'<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap;">' +
-						'<select class="zora-select" data-bb-preset="1" aria-label="' + esc(L('选择测速源', 'Select test source')) + '" style="height:var(--ctrl-h-sm);min-width:132px;max-width:200px;font-size:var(--fs-sm);"' + (lv.running ? ' disabled' : '') + '>' + optHtml + '</select>' +
-						'<button type="button" class="' + (lv.running ? 'btn-tactile is-danger-soft is-sm' : 'btn-tactile is-primary is-sm') + '" data-bb-run-btn="1" data-bb-action="' + (lv.running ? 'stop' : 'start') + '">' +
+			'<div class="zora-bb-shell" data-bb-shell="1">' +
+				'<div class="zora-bb-top">' +
+					'<div class="zora-bb-head" data-bb-live-head="1">' + buildHeadSummaryHtml(lv) + '</div>' +
+					'<div class="zora-bb-controls">' +
+						'<div class="seg-control zora-mini-seg" data-bb-mode-seg="1" role="group" aria-label="' + esc(L('测速模式', 'Test mode')) + '">' +
+							'<button type="button" class="seg-btn' + (activeMode === 'standard' ? ' is-active' : '') + '" data-bb-mode="standard" aria-pressed="' + (activeMode === 'standard' ? 'true' : 'false') + '"' + (lv.running ? ' disabled' : '') + '>' + esc(L('标准', 'Std')) + '</button>' +
+							'<button type="button" class="seg-btn' + (activeMode === 'rrul' ? ' is-active' : '') + '" data-bb-mode="rrul" aria-pressed="' + (activeMode === 'rrul' ? 'true' : 'false') + '"' + (lv.running ? ' disabled' : '') + '>RRUL</button>' +
+						'</div>' +
+						'<select class="zora-select zora-bb-preset-sel" data-bb-preset="1" aria-label="' + esc(L('选择测速源', 'Select test source')) + '" style="width:auto;min-width:0;max-width:200px;"' + (lv.running ? ' disabled' : '') + '>' + optHtml + '</select>' +
+						'<button type="button" class="' + (lv.running ? 'btn-tactile is-danger-soft' : 'btn-tactile is-primary') + '" data-bb-run-btn="1" data-bb-action="' + (lv.running ? 'stop' : 'start') + '">' +
 							'<span style="display:inline-flex;align-items:center;gap:5px;">' + (lv.running ? SVG_STOP : SVG_PLAY) + '<span>' + esc(lv.running ? L('停止', 'Stop') : L('开始测速', 'Start Test')) + '</span></span>' +
 						'</button>' +
 					'</div>' +
 				'</div>' +
-				'<div data-bb-live-region="1">' + buildLiveRegionHtml(lv, host) + '</div>' +
+				'<div data-bb-live-region="1">' + buildLiveRegionHtml(lv, host, activeMode) + '</div>' +
 			'</div>';
 
 		updatePill(pill, lv);
@@ -962,6 +1201,11 @@ return baseclass.extend({
 			box.addEventListener('click', function(ev) {
 				var t = ev && ev.target;
 				if (!t || !t.closest) return;
+				var modeBtn = t.closest('[data-bb-mode]');
+				if (modeBtn) {
+					self._handleModeChange(host, modeBtn);
+					return;
+				}
 				var runBtn = t.closest('[data-bb-run-btn="1"]');
 				if (runBtn) {
 					self._handleRunToggle(host, runBtn);
@@ -993,6 +1237,7 @@ return baseclass.extend({
 	},
 
 	openConfig: function(ctrl, card) {
+		ensureBbStyles();
 		var self = this, el = card || gEl('zora-ext-mod-set-card');
 		if (!el) return Promise.resolve();
 		if (ctrl && typeof ctrl._closeAutoDirectConfig === 'function') ctrl._closeAutoDirectConfig({ keepDrawer: true });
@@ -1030,11 +1275,13 @@ return baseclass.extend({
 	},
 
 	paintConfigCard: function(ctrl, card, dataInput) {
+		ensureBbStyles();
 		var self = this, el = card || gEl('zora-ext-mod-set-card');
 		if (!el || (ctrl && (ctrl._destroyed || (ctrl.section && ctrl.section !== 'modules')))) return;
 		var d = dataInput || (ctrl && ctrl._bbConfigData) || { config: {}, presets: [], history: [], historyCount: 0, maxItems: 90 };
 		var cfg = d.config || {};
 		var activeTab = (ctrl && ctrl._bbCfgTab === 'history') ? 'history' : 'sources';
+		var modeTagTxt = normalizeTestMode(cfg.test_mode) === 'rrul' ? 'RRUL' : L('标准', 'Standard');
 
 		el.innerHTML =
 			'<div class="card-head">' +
@@ -1042,6 +1289,7 @@ return baseclass.extend({
 					'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
 						'<h2 class="card-title">' + esc(L('缓冲区膨胀测速', 'Bufferbloat')) + '</h2>' +
 						'<span class="z-tag is-mono">' + esc(cfg.preset_id || 'apple_cn') + '</span>' +
+						'<span class="z-tag is-mono">' + esc(modeTagTxt) + '</span>' +
 						'<span class="z-tag is-mono tabular">' + esc(String(asArray(d.history).length) + ' ' + L('条历史', 'runs')) + '</span>' +
 					'</div>' +
 					'<p class="zora-card-desc">' + esc(L('配置测速源、压测参数与历史对比；实时测速请在首页卡片操作', 'Configure CDN sources, test parameters, and history comparison; run benchmarks from Overview')) + '</p>' +
@@ -1116,10 +1364,17 @@ return baseclass.extend({
 				? ('<div class="z-banner is-compact is-warn"><span class="z-banner-dot" aria-hidden="true"></span><div class="z-banner-body">' + esc(activeMeta.proxy_warning) + '</div></div>')
 				: '';
 
+			var curMode = normalizeTestMode(cfg.test_mode);
 			panel.innerHTML =
 				'<div class="zora-set-stack" style="gap:14px;">' +
 					'<div style="display:flex;flex-direction:column;gap:10px;">' +
-						'<label class="zora-field"><span>' + esc(L('默认测速源', 'Default Test Source')) + '</span><select class="zora-select" id="zora-bb-cfg-preset">' + optHtml + '</select></label>' +
+						'<div class="zora-form-grid-2">' +
+							'<label class="zora-field"><span>' + esc(L('默认测速源', 'Default Test Source')) + '</span><select class="zora-select" id="zora-bb-cfg-preset">' + optHtml + '</select></label>' +
+							'<label class="zora-field"><span>' + esc(L('默认测速模式', 'Default Test Mode')) + '</span><select class="zora-select" id="zora-bb-cfg-mode">' +
+								'<option value="standard"' + (curMode === 'standard' ? ' selected' : '') + '>' + esc(L('标准 · Waveform (5s+15s+15s)', 'Standard · Waveform (5s+15s+15s)')) + '</option>' +
+								'<option value="rrul"' + (curMode === 'rrul' ? ' selected' : '') + '>' + esc(L('深度 · RRUL 双向三轨 (39s)', 'Pro · RRUL Bidirectional 3-Track (39s)')) + '</option>' +
+							'</select></label>' +
+						'</div>' +
 						(activeMeta && activeMeta.description ? ('<div class="zora-muted-note" style="font-size:var(--fs-xs);">' + esc(activeMeta.description) + '</div>') : '') +
 						warnHtml +
 						'<div class="zora-form-grid-2">' +
@@ -1146,7 +1401,7 @@ return baseclass.extend({
 					'<div class="zora-form-grid-2">' +
 						'<label class="zora-field"><span>' + esc(L('DSCP EF 队列验证', 'DSCP EF Queue Probe')) + '</span><div style="padding-top:6px;"><button type="button" class="zora-switch" id="zora-bb-cfg-dscp" role="switch" aria-checked="' + (cfg.dscp_probe_enabled !== false ? 'true' : 'false') + '"></button></div></label>' +
 						'<label class="zora-field"><span>' + esc(L('并发连接数 (1–8)', 'Concurrency (1–8)')) + '</span><input type="number" class="zora-input mono tabular" id="zora-bb-cfg-conc" min="1" max="8" value="' + esc(String(cfg.concurrency != null ? cfg.concurrency : 4)) + '"></label>' +
-						'<label class="zora-field"><span>' + esc(L('TCP 预热丢弃 (ms, 0–4000)', 'Warm-up Discard (ms, 0–4000)')) + '</span><input type="number" class="zora-input mono tabular" id="zora-bb-cfg-warmup" min="0" max="4000" step="100" value="' + esc(String(cfg.warmup_ms != null ? cfg.warmup_ms : 1500)) + '"></label>' +
+						'<label class="zora-field"><span>' + esc(L('TCP 预热丢弃 (ms, 0–4000)', 'Warm-up Discard (ms, 0–4000)')) + '</span><input type="number" class="zora-input mono tabular" id="zora-bb-cfg-warmup" min="0" max="4000" step="100" value="' + esc(String(cfg.warmup_ms != null ? cfg.warmup_ms : 2000)) + '" placeholder="2000"></label>' +
 						'<label class="zora-field"><span>' + esc(L('下载流量上限 (MB)', 'Download Cap (MB)')) + '</span><input type="number" class="zora-input mono tabular" id="zora-bb-cfg-dlmax" min="16" max="4096" value="' + esc(String(cfg.dl_max_mb != null ? cfg.dl_max_mb : 1024)) + '"></label>' +
 						'<label class="zora-field"><span>' + esc(L('上传流量上限 (MB)', 'Upload Cap (MB)')) + '</span><input type="number" class="zora-input mono tabular" id="zora-bb-cfg-ulmax" min="8" max="2048" value="' + esc(String(cfg.ul_max_mb != null ? cfg.ul_max_mb : 256)) + '"></label>' +
 						'<label class="zora-field"><span>' + esc(L('参考下行带宽 (Mbps)', 'Reference Downlink (Mbps)')) + '</span><input type="number" class="zora-input mono tabular" id="zora-bb-cfg-refdl" min="1" max="100000" value="' + esc(cfg.reference_dl_mbps != null ? String(cfg.reference_dl_mbps) : '') + '" placeholder="1000"></label>' +
@@ -1172,6 +1427,7 @@ return baseclass.extend({
 
 			var syncDraftFromDom = function() {
 				var pSel = q('zora-bb-cfg-preset'); if (pSel && pSel.value) cfg.preset_id = pSel.value;
+				var mSel = q('zora-bb-cfg-mode'); if (mSel && mSel.value) cfg.test_mode = normalizeTestMode(mSel.value);
 				var dlOv = q('zora-bb-cfg-dl-ov'); if (dlOv) cfg.download_url_override = dlOv.value.trim() || null;
 				var ulOv = q('zora-bb-cfg-ul-ov'); if (ulOv) cfg.upload_url_override = ulOv.value.trim() || null;
 				var prOv = q('zora-bb-cfg-probe-ov'); if (prOv) cfg.probe_url_override = prOv.value.trim() || null;
@@ -1179,7 +1435,7 @@ return baseclass.extend({
 				var schedSw = q('zora-bb-cfg-sched'); if (schedSw) cfg.schedule_enabled = schedSw.getAttribute('aria-checked') === 'true';
 				var numVal = function(id, fallback) { var f = q(id); var n = f ? Number(f.value) : NaN; return isFinite(n) ? n : fallback; };
 				cfg.concurrency = Math.max(1, Math.min(8, Math.round(numVal('zora-bb-cfg-conc', 4))));
-				cfg.warmup_ms = Math.max(0, Math.min(4000, Math.round(numVal('zora-bb-cfg-warmup', 1500))));
+				cfg.warmup_ms = Math.max(0, Math.min(4000, Math.round(numVal('zora-bb-cfg-warmup', 2000))));
 				cfg.dl_max_mb = Math.max(16, Math.min(4096, Math.round(numVal('zora-bb-cfg-dlmax', 1024))));
 				cfg.ul_max_mb = Math.max(8, Math.min(2048, Math.round(numVal('zora-bb-cfg-ulmax', 256))));
 				cfg.schedule_hour = Math.max(0, Math.min(23, Math.round(numVal('zora-bb-cfg-hour', 4))));
@@ -1237,6 +1493,7 @@ return baseclass.extend({
 				syncDraftFromDom();
 				var payload = {
 					preset_id: cfg.preset_id,
+					test_mode: normalizeTestMode(cfg.test_mode),
 					custom_sources: customList,
 					download_url_override: cfg.download_url_override,
 					upload_url_override: cfg.upload_url_override,
@@ -1292,17 +1549,26 @@ return baseclass.extend({
 				var ulTxt = (r.upload && r.upload.status === 'ok')
 					? ('UL ' + fmtSignedMs(r.upload.delta_ms) + ' (' + fmtNum(r.upload.mbps_avg, 1) + ' Mbps)')
 					: ('UL ' + L('跳过', 'Skipped'));
-				var metaTxt = [
+				var biTxt = (r.bidirectional && r.bidirectional.status === 'ok')
+					? ('Bi ' + fmtSignedMs(r.bidirectional.delta_ms) + ' (↓' + fmtNum(r.bidirectional.dl_mbps_avg, 1) + ' ↑' + fmtNum(r.bidirectional.ul_mbps_avg, 1) + ' Mbps)')
+					: '';
+				var metaParts = [
 					L('空闲 ', 'Idle ') + fmtNum(r.idle && r.idle.p50_ms, 1) + ' ms',
 					dlTxt,
-					ulTxt,
-					Math.round(Number(r.rpm_loaded || 0)) + ' RPM'
-				].join(' · ');
+					ulTxt
+				];
+				if (biTxt) metaParts.push(biTxt);
+				metaParts.push(Math.round(Number(r.rpm_loaded || 0)) + ' RPM');
+				var metaTxt = metaParts.join(' · ');
+				var rowModeBadge = normalizeTestMode(r.test_mode) === 'rrul'
+					? '<span class="z-tag is-mono">RRUL</span>'
+					: '<span class="z-tag is-mono">' + esc(L('标准', 'Std')) + '</span>';
 				return '<div class="zora-compact-row" data-bb-hist-id="' + esc(r.id) + '" style="flex-direction:column;align-items:stretch;gap:6px;">' +
 					'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
-						'<label style="display:inline-flex;align-items:center;gap:8px;min-width:0;cursor:pointer;">' +
+						'<label style="display:inline-flex;align-items:center;gap:8px;min-width:0;cursor:pointer;flex-wrap:wrap;">' +
 							'<input type="checkbox" data-bb-cmp-chk="' + esc(r.id) + '"' + (checked ? ' checked' : '') + ' aria-label="' + esc(L('选择用于对比', 'Select for comparison')) + '">' +
 							statusPillHtml('is-' + gradeTone(r.grade), r.grade || '—', 'is-xs') +
+							rowModeBadge +
 							'<span class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-primary);font-weight:500;">' + esc(fmtTs(r.ts)) + '</span>' +
 							'<span class="z-tag">' + esc(r.source_name || r.source_id || '—') + '</span>' +
 							(r.dscp && r.dscp.status ? ('<span class="z-tag is-mono">' + esc(dscpLabel(r.dscp.status)) + '</span>') : '') +
