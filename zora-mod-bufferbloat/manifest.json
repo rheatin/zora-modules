@@ -1,6 +1,6 @@
 {
   "id": "zora.bufferbloat",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "l2",
   "scope": "remote",
   "min_zorad_version": "4.4.0",

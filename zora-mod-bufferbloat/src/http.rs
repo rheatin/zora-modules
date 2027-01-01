@@ -438,9 +438,7 @@ impl ProbeClient {
         let mut last_err = String::new();
         for attempt in 0..2 {
             if self.conn.is_none() {
-                if let Err(e) = self.connect(timeout) {
-                    return Err(e);
-                }
+                self.connect(timeout)?;
             }
             let req = format!(
                 "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
@@ -862,10 +860,18 @@ pub fn run_upload_worker(
                 break;
             }
             Err(e) => {
-                if aborted_early && sent_this_req > 0 {
-                    // Phase deadline reached mid-upload after server accepted TCP stream.
+                let ended_normally =
+                    Instant::now() >= deadline || cancel.load(Ordering::Acquire);
+                if aborted_early && ended_normally && sent_this_req > 0 {
+                    // Phase deadline/cancel reached mid-upload after server accepted TCP stream.
                     accepted_bytes = accepted_bytes.saturating_add(sent_this_req as u64);
                     break;
+                }
+                if aborted_early && sent_this_req > 0 {
+                    total_bytes.fetch_sub(
+                        (sent_this_req as u64).min(total_bytes.load(Ordering::Relaxed)),
+                        Ordering::Relaxed,
+                    );
                 }
                 last_err = Some(e);
                 break;

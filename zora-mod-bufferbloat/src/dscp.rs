@@ -153,11 +153,13 @@ pub struct QdiscSnapshot {
 fn parse_sent_pkts_line(line: &str) -> Option<u64> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     for i in 0..tokens.len() {
-        if tokens[i] == "Sent" && i + 4 < tokens.len() && tokens[i + 2] == "bytes" {
-            if tokens[i + 4].starts_with("pkt") {
-                if let Ok(pkts) = tokens[i + 3].parse::<u64>() {
-                    return Some(pkts);
-                }
+        if tokens[i] == "Sent"
+            && i + 4 < tokens.len()
+            && tokens[i + 2] == "bytes"
+            && tokens[i + 4].starts_with("pkt")
+        {
+            if let Ok(pkts) = tokens[i + 3].parse::<u64>() {
+                return Some(pkts);
             }
         }
     }

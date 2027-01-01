@@ -1871,9 +1871,9 @@ mod tests {
         let rec: BufferbloatRunRecord =
             serde_json::from_str(legacy_rec).expect("legacy history record");
         assert_eq!(rec.grade, "A");
-        assert_eq!(rec.samples[0].warmup, false);
+        assert!(!rec.samples[0].warmup);
         assert_eq!(rec.samples[0].ef_rtt_ms, None);
         assert_eq!(rec.dscp.status, "");
-        assert_eq!(rec.scenarios.gaming.pass, false);
+        assert!(!rec.scenarios.gaming.pass);
     }
 }
