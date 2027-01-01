@@ -425,14 +425,14 @@ impl SharedState {
             }
         } else if nft_status == "unavailable" {
             json!({
-                "text": { "zh": "EF 不可用", "en": "EF N/A" },
+                "text": { "zh": "未启用", "en": "Disabled" },
                 "tone": "warn",
             })
         } else if !qos_consumer.active {
             json!({
                 "text": {
-                    "zh": "仅打标 EF · 缺少 QoS 队列",
-                    "en": "Tagging EF · No QoS Shaper",
+                    "zh": "仅打标",
+                    "en": "Tagging Only",
                 },
                 "tone": "warn",
             })
@@ -445,17 +445,10 @@ impl SharedState {
                 "tone": "ok",
             })
         } else if nft_status == "active" {
-            if qos_consumer.kind == "sqm_cake_diffserv" {
-                json!({
-                    "text": { "zh": "EF → Voice 守护中", "en": "EF → Voice Ready" },
-                    "tone": "ok",
-                })
-            } else {
-                json!({
-                    "text": { "zh": "EF → 1:11 守护中", "en": "EF → 1:11 Ready" },
-                    "tone": "ok",
-                })
-            }
+            json!({
+                "text": { "zh": "守护中", "en": "Ready" },
+                "tone": "ok",
+            })
         } else {
             json!({
                 "text": { "zh": "待命中", "en": "Standby" },
@@ -2077,8 +2070,18 @@ mod tests {
             assert_eq!(
                 active_nft_ui["card"]["status_pill"],
                 json!({
-                    "text": { "zh": "EF → 1:11 守护中", "en": "EF → 1:11 Ready" },
+                    "text": { "zh": "守护中", "en": "Ready" },
                     "tone": "ok",
+                })
+            );
+
+            // Unavailable nft_status -> warn pill ("未启用" / "Disabled")
+            let unavail_ui = guard.action_ui_schema(0, "unavailable", 0, 0, &qos_ok);
+            assert_eq!(
+                unavail_ui["card"]["status_pill"],
+                json!({
+                    "text": { "zh": "未启用", "en": "Disabled" },
+                    "tone": "warn",
                 })
             );
 
@@ -2088,8 +2091,8 @@ mod tests {
                 no_qos_ui["card"]["status_pill"],
                 json!({
                     "text": {
-                        "zh": "仅打标 EF · 缺少 QoS 队列",
-                        "en": "Tagging EF · No QoS Shaper",
+                        "zh": "仅打标",
+                        "en": "Tagging Only",
                     },
                     "tone": "warn",
                 })
@@ -2769,15 +2772,15 @@ mod tests {
                     ui["card"]["status_pill"],
                     json!({
                         "text": {
-                            "zh": "仅打标 EF · 缺少 QoS 队列",
-                            "en": "Tagging EF · No QoS Shaper",
+                            "zh": "仅打标",
+                            "en": "Tagging Only",
                         },
                         "tone": "warn",
                     }),
                     "inactive QoS must surface warn pill for {tag}"
                 );
             } else {
-                // With real active nft status, verify exact ok pill for qosmate vs sqm_cake_diffserv.
+                // With real active nft status, verify clean ok pill for both qosmate and sqm_cake_diffserv.
                 let state_arc = module.ensure_initialized().unwrap();
                 let guard = state_arc.lock().unwrap();
                 let qos_st = QosConsumerStatus {
@@ -2786,18 +2789,14 @@ mod tests {
                     detail: expected_detail.to_string(),
                 };
                 let active_ui = guard.action_ui_schema(0, "active", 10, 1200, &qos_st);
-                assert_eq!(active_ui["card"]["status_pill"]["tone"], json!("ok"));
-                if expected_kind == "qosmate" {
-                    assert_eq!(
-                        active_ui["card"]["status_pill"]["text"]["zh"],
-                        json!("EF → 1:11 守护中")
-                    );
-                } else {
-                    assert_eq!(
-                        active_ui["card"]["status_pill"]["text"]["zh"],
-                        json!("EF → Voice 守护中")
-                    );
-                }
+                assert_eq!(
+                    active_ui["card"]["status_pill"],
+                    json!({
+                        "text": { "zh": "守护中", "en": "Ready" },
+                        "tone": "ok",
+                    }),
+                    "active QoS ({expected_kind}) must surface clean ok pill"
+                );
             }
 
             module.stop(&ctx).expect("stop");
