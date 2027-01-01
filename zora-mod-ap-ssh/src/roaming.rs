@@ -557,10 +557,8 @@ pub fn parse_roaming_probe_output(
                                 r11 = true;
                             }
                         }
-                        "mobility_domain" => {
-                            if !val.is_empty() && val != "0" {
-                                mobility_domain = Some(val.to_ascii_lowercase());
-                            }
+                        "mobility_domain" if !val.is_empty() && val != "0" => {
+                            mobility_domain = Some(val.to_ascii_lowercase());
                         }
                         _ => {}
                     }
@@ -591,10 +589,10 @@ pub fn parse_roaming_probe_output(
                                 r11 = true;
                             }
                         }
-                        "mobility_domain" => {
-                            if !val.is_empty() && val != "0" && mobility_domain.is_none() {
-                                mobility_domain = Some(val.to_ascii_lowercase());
-                            }
+                        "mobility_domain"
+                            if !val.is_empty() && val != "0" && mobility_domain.is_none() =>
+                        {
+                            mobility_domain = Some(val.to_ascii_lowercase());
                         }
                         _ => {}
                     }

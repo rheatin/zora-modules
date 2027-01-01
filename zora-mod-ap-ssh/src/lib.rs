@@ -53,6 +53,8 @@ const APS_TMP_REL: &str = "data/aps.json.tmp";
 pub const MAX_APS: usize = 64;
 pub const MAX_APS_JSON_BYTES: usize = 256 * 1024;
 
+type StationPollResult = (Vec<ApRadio>, Vec<ApStation>, Vec<Value>);
+
 fn default_ap_port() -> u16 {
     22
 }
@@ -1278,7 +1280,7 @@ impl ApSnapshot {
         &self,
         params: &Value,
         cached_radios: &[ApRadio],
-    ) -> Result<(Vec<ApRadio>, Vec<ApStation>, Vec<Value>), ModuleError> {
+    ) -> Result<StationPollResult, ModuleError> {
         let aps = filter_aps_for(&self.aps, params);
         let iface_filter = params
             .get("iface")
@@ -2293,10 +2295,7 @@ pub fn run_background_roaming_poll(module: &Arc<Mutex<ApModule>>) {
     let (snapshot, need_probe, cached_radios) = prep;
 
     // Collect radios and stations completely outside the lock.
-    let (fresh_radios, _) = match snapshot.collect_radios(&json!({})) {
-        Ok(v) => v,
-        Err(_) => (Vec::new(), Vec::new()),
-    };
+    let (fresh_radios, _) = snapshot.collect_radios(&json!({})).unwrap_or_default();
     let effective_radios = if !fresh_radios.is_empty() {
         fresh_radios
     } else {
