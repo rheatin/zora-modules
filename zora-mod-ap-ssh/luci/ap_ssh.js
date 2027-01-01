@@ -1111,7 +1111,7 @@ return baseclass.extend({
 			});
 		}
 		var protoSubTxt = (rrmCount > 0 || btmCount > 0)
-			? (rrmCount + ' 11k · ' + btmCount + ' 11v')
+			? (en ? ('11k: ' + rrmCount + ' · 11v: ' + btmCount) : ('11k: ' + rrmCount + '台 · 11v: ' + btmCount + '台'))
 			: (en ? (readyCnt + '/3 ready') : ('已就绪 ' + readyCnt + '/3'));
 		var protoDot = function(ok, lbl) {
 			return '<span style="display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-sm);font-weight:600;color:' + (ok ? 'var(--ink-primary)' : 'var(--ink-muted)') + ';">' +
@@ -1148,8 +1148,8 @@ return baseclass.extend({
 				'<div style="' + kpiCellStyle + '">' +
 					'<span style="font-size:var(--fs-xs);color:var(--ink-muted);font-weight:500;">' + esc(en ? 'Threshold' : '切换阈值') + '</span>' +
 					'<div class="mono tabular" style="font-size:var(--fs-title);font-weight:600;color:var(--ink-primary);line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
-						esc(min5g + ' / ' + min24g) +
-						'<span style="font-size:var(--fs-xs);font-weight:500;color:var(--ink-muted);margin-left:3px;">dBm</span>' +
+						esc(min5g + '/' + min24g) +
+						'<span style="font-size:var(--fs-xs);font-weight:500;color:var(--ink-muted);margin-left:2px;">dBm</span>' +
 					'</div>' +
 					'<span style="font-size:var(--fs-xs);color:var(--ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc('5G / 2.4G · ' + presetLabel) + '</span>' +
 				'</div>' +
