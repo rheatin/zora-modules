@@ -284,6 +284,7 @@ fn validate_custom_sources(raw: &[CustomSource]) -> Result<Vec<CustomSource>, Mo
     Ok(out)
 }
 
+#[allow(deprecated)]
 fn local_day_and_hour(ts: u64) -> (String, u8) {
     let t = ts as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
