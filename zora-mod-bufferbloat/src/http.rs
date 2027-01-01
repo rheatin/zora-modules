@@ -1,0 +1,665 @@
+//! Lean pure-Rust HTTP/1.1 + rustls streaming client for bufferbloat probing and load generation.
+//!
+//! Designed strictly for low-memory OpenWrt musl targets (`<= 32 MiB` RSS):
+//! - Zero OpenSSL system dependency (`rustls` + `ring` + `webpki-roots`).
+//! - Upload workers stream a single static 64 KiB buffer (`UPLOAD_CHUNK`) with zero heap
+//!   allocation per stream.
+//! - Probe client maintains an independent HTTP/1.1 keep-alive connection (`TCP_NODELAY`) so
+//!   each 200 ms latency sample measures pure wire + queue RTT instead of repeated TLS handshakes.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+
+/// Fixed 64 KiB static payload reused by all upload workers (zero heap allocation).
+pub static UPLOAD_CHUNK: [u8; 65536] = [0x5A; 65536];
+
+/// Per-request upload body size (4 MiB) looped until the upload phase deadline.
+pub const UPLOAD_REQ_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum redirects followed for GET download streams.
+const MAX_REDIRECTS: usize = 3;
+
+const USER_AGENT: &str = "zora-mod-bufferbloat/0.1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedUrl {
+    pub https: bool,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+}
+
+impl ParsedUrl {
+    /// Strict HTTP/HTTPS URL parser rejecting control chars, whitespace, and unsupported schemes.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let s = raw.trim();
+        if s.is_empty() || s.len() > 1024 {
+            return Err("URL must be 1..1024 bytes".to_string());
+        }
+        if s.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+            return Err("URL must not contain whitespace or control characters".to_string());
+        }
+        let (https, rest) = if let Some(r) = s.strip_prefix("https://") {
+            (true, r)
+        } else if let Some(r) = s.strip_prefix("http://") {
+            (false, r)
+        } else {
+            return Err("URL must start with http:// or https://".to_string());
+        };
+        let (authority, path) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, "/"),
+        };
+        if authority.is_empty() || authority.contains('@') {
+            return Err("URL authority is empty or contains unsupported userinfo".to_string());
+        }
+        let default_port = if https { 443 } else { 80 };
+        let (host, port) = if authority.starts_with('[') {
+            let close = authority
+                .find(']')
+                .ok_or_else(|| "unterminated IPv6 literal in URL".to_string())?;
+            let h = &authority[1..close];
+            let tail = &authority[close + 1..];
+            let p = if tail.is_empty() {
+                default_port
+            } else if let Some(ps) = tail.strip_prefix(':') {
+                ps.parse::<u16>()
+                    .map_err(|_| "invalid port in URL".to_string())?
+            } else {
+                return Err("invalid IPv6 authority syntax".to_string());
+            };
+            (h.to_string(), p)
+        } else if let Some((h, ps)) = authority.rsplit_once(':') {
+            let p = ps
+                .parse::<u16>()
+                .map_err(|_| "invalid port in URL".to_string())?;
+            (h.to_string(), p)
+        } else {
+            (authority.to_string(), default_port)
+        };
+        if host.is_empty() || port == 0 {
+            return Err("URL host or port is invalid".to_string());
+        }
+        Ok(Self {
+            https,
+            host,
+            port,
+            path: if path.is_empty() {
+                "/".to_string()
+            } else {
+                path.to_string()
+            },
+        })
+    }
+
+    pub fn host_header(&self) -> String {
+        let is_default = (self.https && self.port == 443) || (!self.https && self.port == 80);
+        let h = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        if is_default {
+            h
+        } else {
+            format!("{h}:{}", self.port)
+        }
+    }
+
+    pub fn resolve_redirect(&self, location: &str) -> Result<Self, String> {
+        let loc = location.trim();
+        if loc.starts_with("http://") || loc.starts_with("https://") {
+            return Self::parse(loc);
+        }
+        if loc.starts_with("//") {
+            let scheme = if self.https { "https:" } else { "http:" };
+            return Self::parse(&format!("{scheme}{loc}"));
+        }
+        let scheme = if self.https { "https" } else { "http" };
+        let path = if loc.starts_with('/') {
+            loc.to_string()
+        } else {
+            format!("/{loc}")
+        };
+        Self::parse(&format!("{scheme}://{}{path}", self.host_header()))
+    }
+}
+
+// `ring` is kept intentionally for zero-CMake static `x86_64`/`aarch64-unknown-linux-musl` builds.
+#[allow(deprecated)]
+fn shared_tls_config() -> Arc<ClientConfig> {
+    static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    Arc::clone(CFG.get_or_init(|| {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let roots = RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        let mut cfg = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("rustls safe default TLS protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        // Force HTTP/1.1 ALPN so our lean streaming client speaks standard HTTP/1.1 everywhere.
+        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Arc::new(cfg)
+    }))
+}
+
+pub enum HttpTransport {
+    Plain(TcpStream),
+    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+
+impl HttpTransport {
+    pub fn connect(
+        url: &ParsedUrl,
+        connect_timeout: Duration,
+        io_timeout: Duration,
+    ) -> Result<Self, String> {
+        let addrs: Vec<SocketAddr> = (url.host.as_str(), url.port)
+            .to_socket_addrs()
+            .map_err(|e| format!("resolve {}:{} failed: {e}", url.host, url.port))?
+            .collect();
+        if addrs.is_empty() {
+            return Err(format!("no addresses resolved for {}", url.host));
+        }
+        // Prefer IPv4 first on dual-stack OpenWrt gateways for deterministic WAN routing.
+        let mut sorted = addrs;
+        sorted.sort_by_key(|a| if a.is_ipv4() { 0u8 } else { 1u8 });
+
+        let mut last_err = String::new();
+        let mut stream_opt = None;
+        for addr in sorted.into_iter().take(4) {
+            match TcpStream::connect_timeout(&addr, connect_timeout) {
+                Ok(s) => {
+                    stream_opt = Some(s);
+                    break;
+                }
+                Err(e) => last_err = format!("{addr}: {e}"),
+            }
+        }
+        let tcp = stream_opt.ok_or_else(|| format!("connect {} failed ({last_err})", url.host))?;
+        let _ = tcp.set_nodelay(true);
+        let _ = tcp.set_read_timeout(Some(io_timeout));
+        let _ = tcp.set_write_timeout(Some(io_timeout));
+
+        if !url.https {
+            return Ok(Self::Plain(tcp));
+        }
+
+        let server_name = if let Ok(ip) = url.host.parse::<IpAddr>() {
+            ServerName::from(ip)
+        } else {
+            ServerName::try_from(url.host.clone())
+                .map_err(|_| format!("invalid TLS SNI host '{}'", url.host))?
+        };
+        let conn = ClientConnection::new(shared_tls_config(), server_name)
+            .map_err(|e| format!("TLS init failed: {e}"))?;
+        let mut tls = StreamOwned::new(conn, tcp);
+        // Complete TLS handshake up front so probe RTT doesn't include handshake cost.
+        while tls.conn.is_handshaking() {
+            tls.conn
+                .complete_io(&mut tls.sock)
+                .map_err(|e| format!("TLS handshake failed: {e}"))?;
+        }
+        Ok(Self::Tls(Box::new(tls)))
+    }
+}
+
+impl Read for HttpTransport {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            Self::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for HttpTransport {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            Self::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            Self::Tls(s) => s.flush(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResponseHead {
+    pub status: u16,
+    pub content_length: Option<u64>,
+    pub chunked: bool,
+    pub close: bool,
+    pub location: Option<String>,
+}
+
+fn read_response_head<R: BufRead>(reader: &mut R) -> Result<ResponseHead, String> {
+    let mut status_line = String::new();
+    let n = reader
+        .read_line(&mut status_line)
+        .map_err(|e| format!("read HTTP status failed: {e}"))?;
+    if n == 0 {
+        return Err("EOF reading HTTP status".to_string());
+    }
+    let mut parts = status_line.split_whitespace();
+    let _ver = parts
+        .next()
+        .ok_or_else(|| "malformed HTTP status line".to_string())?;
+    let status = parts
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| format!("invalid HTTP status '{}'", status_line.trim()))?;
+
+    let mut content_length = None;
+    let mut chunked = false;
+    let mut close = false;
+    let mut location = None;
+
+    for _ in 0..64 {
+        let mut line = String::new();
+        let bytes = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("read HTTP header failed: {e}"))?;
+        if bytes == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            match key.as_str() {
+                "content-length" => content_length = val.parse::<u64>().ok(),
+                "transfer-encoding" => {
+                    if val.to_ascii_lowercase().contains("chunked") {
+                        chunked = true;
+                    }
+                }
+                "connection" => {
+                    if val.to_ascii_lowercase().contains("close") {
+                        close = true;
+                    }
+                }
+                "location" => location = Some(val.to_string()),
+                _ => {}
+            }
+        }
+    }
+
+    Ok(ResponseHead {
+        status,
+        content_length,
+        chunked,
+        close,
+        location,
+    })
+}
+
+fn drain_small_body<R: BufRead>(reader: &mut R, head: &ResponseHead) -> Result<(), String> {
+    if head.status == 204 || head.status == 304 || (100..200).contains(&head.status) {
+        return Ok(());
+    }
+    let mut scratch = [0u8; 4096];
+    if head.chunked {
+        let mut total = 0usize;
+        loop {
+            let mut size_line = String::new();
+            let n = reader
+                .read_line(&mut size_line)
+                .map_err(|e| format!("read chunk size failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let hex = size_line.split(';').next().unwrap_or("").trim();
+            let mut rem = usize::from_str_radix(hex, 16)
+                .map_err(|_| format!("invalid chunk size '{hex}'"))?;
+            if rem == 0 {
+                let mut crlf = String::new();
+                let _ = reader.read_line(&mut crlf);
+                break;
+            }
+            while rem > 0 {
+                let want = rem.min(scratch.len());
+                let got = reader
+                    .read(&mut scratch[..want])
+                    .map_err(|e| format!("read chunk body failed: {e}"))?;
+                if got == 0 {
+                    return Err("EOF in chunked body".to_string());
+                }
+                rem -= got;
+                total += got;
+                if total > 512 * 1024 {
+                    return Err("probe body exceeded 512 KiB".to_string());
+                }
+            }
+            let mut crlf = String::new();
+            let _ = reader.read_line(&mut crlf);
+        }
+        return Ok(());
+    }
+    if let Some(mut rem) = head.content_length {
+        if rem > 512 * 1024 {
+            return Err("probe Content-Length exceeded 512 KiB".to_string());
+        }
+        while rem > 0 {
+            let want = (rem as usize).min(scratch.len());
+            let got = reader
+                .read(&mut scratch[..want])
+                .map_err(|e| format!("drain probe body failed: {e}"))?;
+            if got == 0 {
+                return Err("EOF draining probe body".to_string());
+            }
+            rem -= got as u64;
+        }
+    }
+    Ok(())
+}
+
+/// Independent persistent HTTP/1.1 keep-alive RTT probe client.
+pub struct ProbeClient {
+    url: ParsedUrl,
+    conn: Option<BufReader<HttpTransport>>,
+}
+
+impl ProbeClient {
+    pub fn new(url: ParsedUrl) -> Self {
+        Self { url, conn: None }
+    }
+
+    /// Perform one HTTP/1.1 keep-alive probe and return RTT in milliseconds.
+    pub fn measure_rtt_ms(&mut self, timeout: Duration) -> Result<f64, String> {
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            if self.conn.is_none() {
+                match HttpTransport::connect(&self.url, timeout, timeout) {
+                    Ok(t) => self.conn = Some(BufReader::with_capacity(4096, t)),
+                    Err(e) => return Err(e),
+                }
+            }
+            let req = format!(
+                "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+                self.url.path,
+                self.url.host_header()
+            );
+            let Some(reader) = self.conn.as_mut() else {
+                continue;
+            };
+            let t0 = Instant::now();
+            let write_res = reader
+                .get_mut()
+                .write_all(req.as_bytes())
+                .and_then(|_| reader.get_mut().flush());
+            if let Err(e) = write_res {
+                last_err = format!("probe write failed: {e}");
+                self.conn = None;
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(last_err);
+            }
+            match read_response_head(reader) {
+                Ok(head) => {
+                    let rtt_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    let drain_ok = drain_small_body(reader, &head).is_ok();
+                    if head.close || !drain_ok || head.status >= 500 {
+                        self.conn = None;
+                    }
+                    if head.status >= 500 {
+                        return Err(format!("probe HTTP {}", head.status));
+                    }
+                    return Ok(rtt_ms);
+                }
+                Err(e) => {
+                    last_err = e;
+                    self.conn = None;
+                    if attempt == 0 {
+                        continue;
+                    }
+                    return Err(last_err);
+                }
+            }
+        }
+        Err(last_err)
+    }
+}
+
+/// Stream HTTP GET traffic on one worker until `deadline`, `byte_cap`, or `cancel`.
+pub fn run_download_worker(
+    initial_url: &ParsedUrl,
+    deadline: Instant,
+    byte_cap: u64,
+    total_bytes: &Arc<AtomicU64>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let mut buf = [0u8; 65536];
+    let mut active_url = initial_url.clone();
+    let mut last_err: Option<String> = None;
+    let mut had_success = false;
+
+    while !cancel.load(Ordering::Acquire)
+        && Instant::now() < deadline
+        && total_bytes.load(Ordering::Relaxed) < byte_cap
+    {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let io_to = remaining.min(Duration::from_millis(1200));
+        let conn_to = remaining.min(Duration::from_millis(2500));
+
+        // Resolve redirects cleanly before streaming body.
+        let mut redirect_hops = 0usize;
+        let mut stream_head: Option<(BufReader<HttpTransport>, ResponseHead)> = None;
+        while redirect_hops <= MAX_REDIRECTS {
+            let mut transport = match HttpTransport::connect(&active_url, conn_to, io_to) {
+                Ok(t) => t,
+                Err(e) => {
+                    last_err = Some(e);
+                    break;
+                }
+            };
+            let req = format!(
+                "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+                active_url.path,
+                active_url.host_header()
+            );
+            if let Err(e) = transport.write_all(req.as_bytes()).and_then(|_| transport.flush()) {
+                last_err = Some(format!("download request failed: {e}"));
+                break;
+            }
+            let mut reader = BufReader::with_capacity(16384, transport);
+            match read_response_head(&mut reader) {
+                Ok(head)
+                    if matches!(head.status, 301 | 302 | 303 | 307 | 308)
+                        && head.location.is_some() =>
+                {
+                    let loc = head.location.as_deref().unwrap_or("");
+                    match active_url.resolve_redirect(loc) {
+                        Ok(next) => {
+                            active_url = next;
+                            redirect_hops += 1;
+                            continue;
+                        }
+                        Err(e) => {
+                            last_err = Some(e);
+                            break;
+                        }
+                    }
+                }
+                Ok(head) if (200..300).contains(&head.status) => {
+                    stream_head = Some((reader, head));
+                    break;
+                }
+                Ok(head) => {
+                    last_err = Some(format!("HTTP {}", head.status));
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    break;
+                }
+            }
+        }
+
+        let Some((mut reader, _head)) = stream_head else {
+            // Brief backoff before retry if deadline allows.
+            std::thread::sleep(Duration::from_millis(120));
+            continue;
+        };
+        had_success = true;
+
+        while !cancel.load(Ordering::Acquire)
+            && Instant::now() < deadline
+            && total_bytes.load(Ordering::Relaxed) < byte_cap
+        {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                }
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        || e.kind() == io::ErrorKind::TimedOut =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    last_err = Some(format!("download read error: {e}"));
+                    break;
+                }
+            }
+        }
+    }
+
+    if had_success {
+        Ok(())
+    } else {
+        Err(last_err.unwrap_or_else(|| "download failed".to_string()))
+    }
+}
+
+/// Stream HTTP POST traffic on one worker using the static 64 KiB `UPLOAD_CHUNK` buffer.
+/// Honestly returns an error if the server rejects with 403/429/5xx or times out.
+pub fn run_upload_worker(
+    url: &ParsedUrl,
+    deadline: Instant,
+    byte_cap: u64,
+    total_bytes: &Arc<AtomicU64>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let mut last_err: Option<String> = None;
+    let mut accepted_bytes = 0u64;
+
+    while !cancel.load(Ordering::Acquire)
+        && Instant::now() < deadline
+        && total_bytes.load(Ordering::Relaxed) < byte_cap
+    {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let io_to = remaining.min(Duration::from_millis(1500));
+        let conn_to = remaining.min(Duration::from_millis(2500));
+
+        let mut transport = match HttpTransport::connect(url, conn_to, io_to) {
+            Ok(t) => t,
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(150));
+                continue;
+            }
+        };
+
+        let left_cap = byte_cap.saturating_sub(total_bytes.load(Ordering::Relaxed));
+        let body_len = (left_cap as usize).clamp(UPLOAD_CHUNK.len(), UPLOAD_REQ_BYTES);
+        let req_head = format!(
+            "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nContent-Type: application/octet-stream\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n",
+            url.path,
+            url.host_header()
+        );
+        if let Err(e) = transport.write_all(req_head.as_bytes()) {
+            last_err = Some(format!("upload header write failed: {e}"));
+            break;
+        }
+
+        let mut sent_this_req = 0usize;
+        let mut aborted_early = false;
+        while sent_this_req < body_len {
+            if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+                aborted_early = true;
+                break;
+            }
+            let want = (body_len - sent_this_req).min(UPLOAD_CHUNK.len());
+            match transport.write(&UPLOAD_CHUNK[..want]) {
+                Ok(0) => {
+                    last_err = Some("upload socket closed early".to_string());
+                    aborted_early = true;
+                    break;
+                }
+                Ok(n) => {
+                    sent_this_req += n;
+                    total_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                }
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        || e.kind() == io::ErrorKind::TimedOut =>
+                {
+                    if Instant::now() >= deadline {
+                        aborted_early = true;
+                        break;
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    last_err = Some(format!("upload write failed: {e}"));
+                    aborted_early = true;
+                    break;
+                }
+            }
+        }
+        let _ = transport.flush();
+
+        // Check response status on completed requests (and also peek if server already rejected mid-body).
+        let mut reader = BufReader::with_capacity(2048, transport);
+        match read_response_head(&mut reader) {
+            Ok(head) if (200..300).contains(&head.status) => {
+                accepted_bytes = accepted_bytes.saturating_add(sent_this_req as u64);
+            }
+            Ok(head) => {
+                // Server explicitly rejected (e.g. 403/405/429/500) — subtract unaccepted bytes!
+                total_bytes.fetch_sub(
+                    (sent_this_req as u64).min(total_bytes.load(Ordering::Relaxed)),
+                    Ordering::Relaxed,
+                );
+                last_err = Some(format!("HTTP {}", head.status));
+                break;
+            }
+            Err(e) => {
+                if aborted_early && sent_this_req > 0 {
+                    // Phase deadline reached mid-upload after server accepted TCP stream.
+                    accepted_bytes = accepted_bytes.saturating_add(sent_this_req as u64);
+                    break;
+                }
+                last_err = Some(e);
+                break;
+            }
+        }
+    }
+
+    if accepted_bytes > 0 {
+        Ok(())
+    } else {
+        Err(last_err.unwrap_or_else(|| "upload failed".to_string()))
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "zora-mod-bufferbloat"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Zora L2 standalone WAN bufferbloat & loaded-latency test module (Waveform A+-F + Apple RPM)"
+
+[workspace]
+
+[dependencies]
+libc = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+webpki-roots = "1"
+zora-module = { git = "https://github.com/rheatin/Zora.git", rev = "2bad43b" }
