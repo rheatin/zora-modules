@@ -1,15 +1,19 @@
-//! Zora L2 hot-loadable access-point SSH telemetry module (`zora.ap.ssh`).
+//! Zora L2 hot-loadable access-point SSH telemetry & multi-AP roaming module (`zora.ap.ssh`).
 //!
-//! Read actions: `ap_list`, `ap_health`, `ap_radios`, `ap_stations`.
-//! Write actions: `ap_upsert`, `ap_remove` (local confined config), plus
-//! fail-closed `sta_kick` / `led_set` (require explicit write opt-in AND driver
-//! support; built-in drivers intentionally do not claim destructive support).
+//! Read actions: `ap_list`, `ap_health`, `ap_radios`, `ap_stations`,
+//! `roaming_status`, `roaming_config_get`, `roaming_events`, `roaming_probe`.
+//! Write actions: `ap_upsert`, `ap_remove`, `roaming_config_set`, `roaming_events_clear`
+//! (local confined config/state), opt-in `roaming_steer` / `roaming_sync_neighbors`
+//! (gated by `roaming.config.active_steering_enabled`), plus fail-closed `sta_kick` /
+//! `led_set` (require explicit write opt-in AND driver support; built-in drivers
+//! intentionally do not claim destructive support).
 //!
 //! Transport is the real `zora-module` L2 UDS wire protocol: 4-byte big-endian
 //! length + UTF-8 JSON frames (`hello`, `status`, `read`, `write`, `stop`).
-//! Config is persisted only in the confined `data/aps.json` file.
+//! Config is persisted only in confined `data/*.json` files (`0600`).
 
 pub mod drivers;
+pub mod roaming;
 pub mod ssh;
 
 use std::fs;
@@ -19,7 +23,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -30,9 +34,14 @@ use zora_module::{
 };
 
 use crate::drivers::{detect_driver, ApDriver, ApHealth, ApRadio, ApStation, DriverProbe};
+use crate::roaming::{
+    build_11k_neighbor_report_hex, ieee_op_class_and_phy, load_roaming_config,
+    load_roaming_events, parse_roaming_probe_output, save_roaming_config, save_roaming_events,
+    ssid_to_hex, ApRoamingReadiness, RoamingConfig, RoamingTracker, SteerPlan,
+};
 use crate::ssh::{
-    validate_host, validate_iface, validate_key_file_rel, validate_user, SshCommand, SshPolicy,
-    SshRunner, SshTarget,
+    validate_host, validate_iface, validate_key_file_rel, validate_mac, validate_user, SshCommand,
+    SshPolicy, SshRunner, SshTarget,
 };
 
 pub const MODULE_ID: &str = "zora.ap.ssh";
@@ -196,6 +205,13 @@ pub fn module_manifest() -> ModuleManifest {
     serde_json::from_str(MANIFEST_JSON).expect("bundled zora.ap.ssh manifest must be valid JSON")
 }
 
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// Live L2 module state.
 pub struct ApModule {
     manifest: ModuleManifest,
@@ -205,6 +221,7 @@ pub struct ApModule {
     data_root: Option<PathBuf>,
     data_confined: Option<ConfinedDir>,
     aps: Vec<ApConfig>,
+    roaming: RoamingTracker,
 }
 
 impl ApModule {
@@ -217,6 +234,7 @@ impl ApModule {
             data_root: None,
             data_confined: None,
             aps: Vec::new(),
+            roaming: RoamingTracker::new(RoamingConfig::default(), Vec::new()),
         }
     }
 
@@ -226,6 +244,14 @@ impl ApModule {
 
     pub fn requests(&self) -> u64 {
         self.requests
+    }
+
+    pub fn roaming_poll_sec(&self) -> u64 {
+        self.roaming.config.poll_sec
+    }
+
+    pub fn has_live_aps(&self) -> bool {
+        self.config.fixture_dir.is_none() && !self.aps.is_empty()
     }
 
     fn ensure_initialized(&mut self) -> Result<(), ModuleError> {
@@ -241,10 +267,37 @@ impl ApModule {
                 aps = load_fixture_aps(fixture_dir)?;
             }
         }
+        let roaming_cfg = load_roaming_config(&confined)?;
+        let roaming_events = load_roaming_events(&confined)?;
         self.data_root = Some(root);
         self.data_confined = Some(confined);
         self.aps = aps;
+        self.roaming = RoamingTracker::new(roaming_cfg, roaming_events);
         Ok(())
+    }
+
+    fn persist_roaming_config(&self) -> Result<(), ModuleError> {
+        let root = self
+            .data_root
+            .as_ref()
+            .ok_or_else(|| ModuleError::eio("module data root not initialized"))?;
+        let confined = self
+            .data_confined
+            .as_ref()
+            .ok_or_else(|| ModuleError::eio("module data dir not initialized"))?;
+        save_roaming_config(root, confined, &self.roaming.config)
+    }
+
+    fn persist_roaming_events(&self) -> Result<(), ModuleError> {
+        let root = self
+            .data_root
+            .as_ref()
+            .ok_or_else(|| ModuleError::eio("module data root not initialized"))?;
+        let confined = self
+            .data_confined
+            .as_ref()
+            .ok_or_else(|| ModuleError::eio("module data dir not initialized"))?;
+        save_roaming_events(root, confined, self.roaming.events())
     }
 
     fn persist_aps(&self) -> Result<(), ModuleError> {
@@ -303,8 +356,165 @@ impl ApModule {
     }
 
     fn read_action(&mut self, action: &str, params: &Value) -> Result<Value, ModuleError> {
-        let snapshot = self.prepare_read_snapshot()?;
-        snapshot.read_action(action, params)
+        self.ensure_initialized()?;
+        self.requests = self.requests.saturating_add(1);
+        match action {
+            "roaming_status" => Ok(self
+                .roaming
+                .status_json(self.aps.len(), self.config.fixture_dir.is_some())),
+            "roaming_config_get" => Ok(roaming_config_get_payload(&self.roaming.config)),
+            "roaming_events" => Ok(self.read_roaming_events(params)),
+            "roaming_probe" => {
+                let snapshot = self.snapshot_without_counting()?;
+                let cached_radios = self.roaming.cached_radios().to_vec();
+                let (entries, errors) = snapshot.probe_roaming(params, &cached_radios);
+                for entry in entries {
+                    self.roaming.update_ap_readiness(entry);
+                }
+                Ok(json!({
+                    "readiness": self.roaming.readiness(),
+                    "errors": errors,
+                }))
+            }
+            "ap_radios" => {
+                let snapshot = self.snapshot_without_counting()?;
+                let (radios, errors) = snapshot.collect_radios(params)?;
+                let unfiltered = params.get("iface").and_then(Value::as_str).is_none();
+                if unfiltered && !radios.is_empty() {
+                    let polled_ids: Vec<String> = filter_aps_for(&snapshot.aps, params)
+                        .into_iter()
+                        .map(|a| a.id.clone())
+                        .collect();
+                    self.merge_cached_radios(&polled_ids, &radios);
+                }
+                Ok(json!({
+                    "radios": radios,
+                    "count": radios.len(),
+                    "errors": errors,
+                }))
+            }
+            "ap_stations" => {
+                let snapshot = self.snapshot_without_counting()?;
+                let cached_radios = self.roaming.cached_radios().to_vec();
+                let (radios, stations, errors) =
+                    snapshot.collect_stations_and_radios(params, &cached_radios)?;
+                let plans = self.ingest_station_poll(&radios, &stations);
+                if !plans.is_empty() {
+                    let prefer_11v = self.roaming.config.prefer_11v;
+                    let allow_kick = self.roaming.config.allow_kick_fallback;
+                    let outcomes: Vec<SteerOutcome> = plans
+                        .iter()
+                        .map(|plan| {
+                            snapshot.execute_steer_plan(plan, prefer_11v, allow_kick, "auto")
+                        })
+                        .collect();
+                    self.record_steer_outcomes(&outcomes);
+                }
+                Ok(json!({
+                    "stations": stations,
+                    "count": stations.len(),
+                    "errors": errors,
+                }))
+            }
+            _ => {
+                let snapshot = self.snapshot_without_counting()?;
+                snapshot.read_action(action, params)
+            }
+        }
+    }
+
+    fn snapshot_without_counting(&self) -> Result<ApSnapshot, ModuleError> {
+        let data_root = self
+            .data_root
+            .clone()
+            .ok_or_else(|| ModuleError::eio("module data root not initialized"))?;
+        Ok(ApSnapshot {
+            config: self.config.clone(),
+            data_root,
+            rpc_timeout_ms: self.manifest.limits.rpc_timeout_ms,
+            aps: self.aps.clone(),
+        })
+    }
+
+    fn merge_cached_radios(&mut self, polled_ap_ids: &[String], fresh: &[ApRadio]) {
+        let mut merged: Vec<ApRadio> = self
+            .roaming
+            .cached_radios()
+            .iter()
+            .filter(|r| !polled_ap_ids.iter().any(|id| id == &r.ap_id))
+            .cloned()
+            .collect();
+        merged.extend(fresh.iter().cloned());
+        self.roaming.update_radios(merged);
+    }
+
+    fn ingest_station_poll(&mut self, radios: &[ApRadio], stations: &[ApStation]) -> Vec<SteerPlan> {
+        let prev_last_id = self.roaming.events().back().map(|e| e.id);
+        let aps = self.aps.clone();
+        let plans = self
+            .roaming
+            .ingest_snapshot(now_unix_secs(), &aps, radios, stations);
+        let new_last_id = self.roaming.events().back().map(|e| e.id);
+        if new_last_id != prev_last_id {
+            let _ = self.persist_roaming_events();
+        }
+        plans
+    }
+
+    fn record_steer_outcomes(&mut self, outcomes: &[SteerOutcome]) {
+        if outcomes.is_empty() {
+            return;
+        }
+        let now = now_unix_secs();
+        for o in outcomes {
+            self.roaming.record_steer_result(
+                now,
+                &o.mac,
+                &o.from_ap_id,
+                &o.from_ap_name,
+                o.target_ap_id.as_deref(),
+                o.target_ap_name.as_deref(),
+                o.band.as_deref(),
+                o.rssi,
+                &o.method,
+                o.detail.as_deref(),
+                o.ok,
+            );
+        }
+        let _ = self.persist_roaming_events();
+    }
+
+    fn read_roaming_events(&self, params: &Value) -> Value {
+        let limit = params
+            .get("limit")
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })
+            .unwrap_or(50)
+            .clamp(1, roaming::MAX_ROAMING_EVENTS as u64) as usize;
+        let mac = params
+            .get("mac")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let kind = params
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ap_id = params
+            .get("ap_id")
+            .or_else(|| params.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let events = self.roaming.query_events(limit, mac, kind, ap_id);
+        json!({
+            "events": events,
+            "count": events.len(),
+            "total": self.roaming.events().len(),
+        })
     }
 
     fn write_action(&mut self, action: &str, params: &Value) -> Result<Value, ModuleError> {
@@ -314,10 +524,230 @@ impl ApModule {
             "ap_upsert" => self.upsert_ap(params),
             "ap_remove" => self.remove_ap(params),
             "sta_kick" | "led_set" => self.remote_write_action(action, params),
+            "roaming_config_set" => self.roaming_config_set(params),
+            "roaming_steer" => self.roaming_steer(params),
+            "roaming_sync_neighbors" => self.roaming_sync_neighbors(),
+            "roaming_events_clear" => self.roaming_events_clear(),
             _ => Err(ModuleError::eacces(format!(
                 "unsupported write action '{action}'"
             ))),
         }
+    }
+
+    fn roaming_config_set(&mut self, params: &Value) -> Result<Value, ModuleError> {
+        let patch = match params.get("config") {
+            Some(v) if v.is_object() => v,
+            _ => params,
+        };
+        self.roaming
+            .config
+            .apply_patch(patch)
+            .map_err(ModuleError::einval)?;
+        self.persist_roaming_config()?;
+        Ok(json!({
+            "success": true,
+            "config": self.roaming.config,
+        }))
+    }
+
+    fn roaming_events_clear(&mut self) -> Result<Value, ModuleError> {
+        let cleared = self.roaming.clear_events();
+        self.persist_roaming_events()?;
+        Ok(json!({
+            "success": true,
+            "cleared": cleared,
+        }))
+    }
+
+    fn prepare_manual_steer(&self, params: &Value) -> Result<(SteerPlan, String), ModuleError> {
+        if !self.roaming.config.active_steering_enabled {
+            return Err(ModuleError::eacces(
+                "roaming_steer is disabled; enable active_steering_enabled in roaming config first",
+            ));
+        }
+        let mac_raw = params
+            .get("mac")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ModuleError::einval("roaming_steer requires 'mac'"))?;
+        let mac = validate_mac(mac_raw)?;
+        let method = match params
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None | Some("auto") => "auto".to_string(),
+            Some("11v_btm") | Some("btm") => "11v_btm".to_string(),
+            Some("kick") | Some("disassociate") => "kick".to_string(),
+            Some(other) => {
+                return Err(ModuleError::einval(format!(
+                    "unsupported steer method '{other}' (expected auto, 11v_btm, or kick)"
+                )))
+            }
+        };
+
+        let tracked = self.roaming.lookup_station(&mac);
+        let ap_id = match params
+            .get("ap_id")
+            .or_else(|| params.get("from_ap_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(id) => validate_ap_id(id)?,
+            None => tracked
+                .as_ref()
+                .map(|(id, _, _, _)| id.clone())
+                .ok_or_else(|| ModuleError::einval("roaming_steer requires 'ap_id'"))?,
+        };
+        let ap = self
+            .aps
+            .iter()
+            .find(|a| a.id == ap_id)
+            .ok_or_else(|| ModuleError::enoent(format!("unknown AP '{ap_id}'")))?;
+
+        let iface = match params
+            .get("iface")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => validate_iface(raw)?,
+            None => tracked
+                .as_ref()
+                .map(|(_, iface, _, _)| iface.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| ap.ifaces.first().cloned())
+                .ok_or_else(|| ModuleError::einval("roaming_steer requires 'iface'"))?,
+        };
+
+        let sticky_hint = self.roaming.sticky_clients().iter().find(|s| s.mac == mac);
+        let target_ap_id = params
+            .get("target_ap_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(validate_ap_id)
+            .transpose()?
+            .or_else(|| sticky_hint.and_then(|s| s.recommended_ap_id.clone()));
+        let target_bssid = params
+            .get("target_bssid")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(validate_mac)
+            .transpose()?
+            .or_else(|| sticky_hint.and_then(|s| s.recommended_bssid.clone()));
+
+        let target_radio = self.roaming.cached_radios().iter().find(|r| {
+            if let Some(b) = &target_bssid {
+                r.addr.as_deref() == Some(b.as_str())
+            } else if let Some(tid) = &target_ap_id {
+                &r.ap_id == tid
+            } else {
+                false
+            }
+        });
+        let target_ap_name = target_ap_id
+            .as_deref()
+            .and_then(|tid| self.aps.iter().find(|a| a.id == tid).map(|a| a.name.clone()))
+            .or_else(|| sticky_hint.and_then(|s| s.recommended_ap_name.clone()));
+
+        let band = tracked
+            .as_ref()
+            .map(|(_, _, b, _)| b.clone())
+            .unwrap_or_else(|| "5GHz".to_string());
+        let rssi = tracked.as_ref().and_then(|(_, _, _, r)| *r).unwrap_or(-75);
+
+        Ok((
+            SteerPlan {
+                mac,
+                from_ap_id: ap.id.clone(),
+                from_ap_name: ap.name.clone(),
+                from_iface: iface,
+                band,
+                rssi,
+                reason: "manual".to_string(),
+                target_ap_id: target_ap_id.or_else(|| target_radio.map(|r| r.ap_id.clone())),
+                target_ap_name,
+                target_bssid: target_bssid.or_else(|| target_radio.and_then(|r| r.addr.clone())),
+                target_iface: target_radio.map(|r| r.iface.clone()),
+                target_band: target_radio.and_then(|r| r.band.clone()),
+                target_channel: target_radio
+                    .and_then(|r| r.channel)
+                    .and_then(|c| u16::try_from(c).ok()),
+                target_width_mhz: target_radio
+                    .and_then(|r| r.width_mhz)
+                    .and_then(|w| u16::try_from(w).ok()),
+            },
+            method,
+        ))
+    }
+
+    fn roaming_steer(&mut self, params: &Value) -> Result<Value, ModuleError> {
+        let (plan, method) = self.prepare_manual_steer(params)?;
+        let snapshot = self.snapshot_without_counting()?;
+        let outcome = snapshot.execute_steer_plan(
+            &plan,
+            self.roaming.config.prefer_11v,
+            self.roaming.config.allow_kick_fallback,
+            &method,
+        );
+        self.finalize_manual_steer(&plan, outcome)
+    }
+
+    fn finalize_manual_steer(
+        &mut self,
+        plan: &SteerPlan,
+        outcome: SteerOutcome,
+    ) -> Result<Value, ModuleError> {
+        let event = self.roaming.record_steer_result(
+            now_unix_secs(),
+            &outcome.mac,
+            &outcome.from_ap_id,
+            &outcome.from_ap_name,
+            outcome.target_ap_id.as_deref(),
+            outcome.target_ap_name.as_deref(),
+            outcome.band.as_deref(),
+            outcome.rssi,
+            &outcome.method,
+            outcome.detail.as_deref(),
+            outcome.ok,
+        );
+        let _ = self.persist_roaming_events();
+        if !outcome.ok {
+            return Err(ModuleError::eio(
+                outcome
+                    .detail
+                    .unwrap_or_else(|| "roaming steer failed".to_string()),
+            ));
+        }
+        Ok(json!({
+            "success": true,
+            "mac": plan.mac,
+            "ap_id": plan.from_ap_id,
+            "iface": plan.from_iface,
+            "target_ap_id": plan.target_ap_id,
+            "target_bssid": plan.target_bssid,
+            "method": outcome.method,
+            "simulated": outcome.simulated,
+            "event": event,
+        }))
+    }
+
+    fn roaming_sync_neighbors(&mut self) -> Result<Value, ModuleError> {
+        if !self.roaming.config.active_steering_enabled {
+            return Err(ModuleError::eacces(
+                "roaming_sync_neighbors is disabled; enable active_steering_enabled in roaming config first",
+            ));
+        }
+        let snapshot = self.snapshot_without_counting()?;
+        let cached = self.roaming.cached_radios().to_vec();
+        let (radios, payload) = snapshot.sync_neighbors(&cached)?;
+        if cached.is_empty() && !radios.is_empty() {
+            self.roaming.update_radios(radios);
+        }
+        Ok(payload)
     }
 
     fn upsert_ap(&mut self, params: &Value) -> Result<Value, ModuleError> {
@@ -443,6 +873,7 @@ impl ApModule {
         if self.aps.len() == before {
             return Err(ModuleError::enoent(format!("unknown AP '{id}'")));
         }
+        self.roaming.prune_removed_ap(&id);
         self.persist_aps()?;
         Ok(json!({
             "success": true,
@@ -536,9 +967,37 @@ impl ApModule {
             "configured_aps": self.aps.len(),
             "requests": self.requests,
             "read_only": !self.config.allow_writes,
+            "roaming_active_steering": self.roaming.config.active_steering_enabled,
+            "roaming_auto_steer": self.roaming.config.auto_steer_enabled,
             "limits": self.manifest.limits,
         })
     }
+}
+
+fn roaming_config_get_payload(cfg: &RoamingConfig) -> Value {
+    json!({
+        "config": cfg,
+        "presets": {
+            "aggressive": { "min_rssi_5g": -70, "min_rssi_24g": -76, "min_rssi_6g": -68 },
+            "balanced": { "min_rssi_5g": -75, "min_rssi_24g": -80, "min_rssi_6g": -72 },
+            "conservative": { "min_rssi_5g": -80, "min_rssi_24g": -85, "min_rssi_6g": -76 }
+        }
+    })
+}
+
+#[derive(Debug, Clone)]
+struct SteerOutcome {
+    mac: String,
+    from_ap_id: String,
+    from_ap_name: String,
+    target_ap_id: Option<String>,
+    target_ap_name: Option<String>,
+    band: Option<String>,
+    rssi: Option<i32>,
+    method: String,
+    detail: Option<String>,
+    ok: bool,
+    simulated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -673,7 +1132,34 @@ impl ApSnapshot {
                 "iw_stations.txt".to_string(),
                 "stations.txt".to_string(),
             ],
-            SshCommand::StaKick { .. } | SshCommand::LedSet { .. } => {
+            SshCommand::RoamingProbe { .. } => {
+                for name in [
+                    format!("roaming_probe_{}.txt", ap.id),
+                    "roaming_probe.txt".to_string(),
+                ] {
+                    if is_safe_fixture_name(&name) {
+                        let path = dir.join(&name);
+                        if path.is_file() {
+                            return fs::read_to_string(&path)
+                                .map_err(|e| ModuleError::from_io("read fixture file", e));
+                        }
+                    }
+                }
+                let is_qca = ap.driver.as_deref() == Some("qca_wlanconfig")
+                    || detect_fixture_driver(dir) == Some("qca_wlanconfig");
+                let wt = if is_qca { "1" } else { "0" };
+                return Ok(format!(
+                    "__ZORA_TOOLS__\nhostapd_cli=1\nwifitool={wt}\nuci=1\niw=1\n\
+                     __ZORA_HOSTAPD__\nrrm_neighbor_report=1\nbss_transition=1\nieee80211r=0\n\
+                     __ZORA_UCI__\nwireless.default.ieee80211k='1'\nwireless.default.ieee80211v='1'\n\
+                     __ZORA_WIFITOOL__\n"
+                ));
+            }
+            SshCommand::StaKick { .. }
+            | SshCommand::LedSet { .. }
+            | SshCommand::SteerBtm { .. }
+            | SshCommand::SteerKick { .. }
+            | SshCommand::SetNeighbor { .. } => {
                 return Err(ModuleError::eacces(
                     "fixture mode is read-only for destructive commands",
                 ));
@@ -743,7 +1229,7 @@ impl ApSnapshot {
         }))
     }
 
-    fn read_ap_radios(&self, params: &Value) -> Result<Value, ModuleError> {
+    fn collect_radios(&self, params: &Value) -> Result<(Vec<ApRadio>, Vec<Value>), ModuleError> {
         let aps = filter_aps_for(&self.aps, params);
         let iface_filter = params
             .get("iface")
@@ -776,6 +1262,11 @@ impl ApSnapshot {
                 }
             }
         }
+        Ok((radios, errors))
+    }
+
+    fn read_ap_radios(&self, params: &Value) -> Result<Value, ModuleError> {
+        let (radios, errors) = self.collect_radios(params)?;
         Ok(json!({
             "radios": radios,
             "count": radios.len(),
@@ -783,13 +1274,18 @@ impl ApSnapshot {
         }))
     }
 
-    fn read_ap_stations(&self, params: &Value) -> Result<Value, ModuleError> {
+    fn collect_stations_and_radios(
+        &self,
+        params: &Value,
+        cached_radios: &[ApRadio],
+    ) -> Result<(Vec<ApRadio>, Vec<ApStation>, Vec<Value>), ModuleError> {
         let aps = filter_aps_for(&self.aps, params);
         let iface_filter = params
             .get("iface")
             .and_then(Value::as_str)
             .map(validate_iface)
             .transpose()?;
+        let mut radios: Vec<ApRadio> = Vec::new();
         let mut stations: Vec<ApStation> = Vec::new();
         let mut errors: Vec<Value> = Vec::new();
         for ap in aps {
@@ -808,8 +1304,9 @@ impl ApSnapshot {
                         for radio in driver.parse_radios(&ap.id, &output) {
                             radio_bands.push((radio.iface.clone(), radio.band.clone()));
                             if !ifaces.contains(&radio.iface) {
-                                ifaces.push(radio.iface);
+                                ifaces.push(radio.iface.clone());
                             }
+                            radios.push(radio);
                         }
                     }
                     Err(_) if self.config.fixture_dir.is_some() => {
@@ -821,6 +1318,11 @@ impl ApSnapshot {
                         errors.push(json!({"ap_id": ap.id, "error": err.to_string()}));
                         continue;
                     }
+                }
+            } else {
+                for r in cached_radios.iter().filter(|r| r.ap_id == ap.id) {
+                    radio_bands.push((r.iface.clone(), r.band.clone()));
+                    radios.push(r.clone());
                 }
             }
             for iface in ifaces {
@@ -848,11 +1350,327 @@ impl ApSnapshot {
                 stations.extend(driver.parse_stations(&ap.id, &iface, &output, band_hint));
             }
         }
+        Ok((radios, stations, errors))
+    }
+
+    fn read_ap_stations(&self, params: &Value) -> Result<Value, ModuleError> {
+        let (_, stations, errors) = self.collect_stations_and_radios(params, &[])?;
         Ok(json!({
             "stations": stations,
             "count": stations.len(),
             "errors": errors,
         }))
+    }
+
+    fn probe_roaming(
+        &self,
+        params: &Value,
+        cached_radios: &[ApRadio],
+    ) -> (Vec<ApRoamingReadiness>, Vec<Value>) {
+        let aps = filter_aps_for(&self.aps, params);
+        let now = now_unix_secs();
+        let mut results = Vec::with_capacity(aps.len());
+        let mut errors = Vec::new();
+        for ap in aps {
+            let mut ifaces = ap.ifaces.clone();
+            if ifaces.is_empty() {
+                for r in cached_radios.iter().filter(|r| r.ap_id == ap.id) {
+                    if !ifaces.contains(&r.iface) {
+                        ifaces.push(r.iface.clone());
+                    }
+                }
+            }
+            let cmd = SshCommand::RoamingProbe { ifaces };
+            match self.run_read_command(ap, &cmd) {
+                Ok(output) => {
+                    results.push(parse_roaming_probe_output(&ap.id, &ap.name, &output, now));
+                }
+                Err(err) => {
+                    errors.push(json!({"ap_id": ap.id, "error": err.to_string()}));
+                }
+            }
+        }
+        (results, errors)
+    }
+
+    fn roaming_write_runner(&self, ap: &ApConfig) -> SshRunner {
+        let policy = SshPolicy {
+            allow_writes: true,
+            allow_legacy_ssh_rsa: self.config.allow_legacy_ssh_rsa || ap.allow_legacy_ssh_rsa,
+            timeout: Duration::from_millis(self.rpc_timeout_ms),
+        };
+        SshRunner::new(self.data_root.join("data"), policy)
+    }
+
+    fn execute_steer_plan(
+        &self,
+        plan: &SteerPlan,
+        prefer_11v: bool,
+        allow_kick_fallback: bool,
+        method_override: &str,
+    ) -> SteerOutcome {
+        if self.config.fixture_dir.is_some() {
+            let method = if method_override == "kick" {
+                "fixture_kick"
+            } else {
+                "fixture_11v_btm"
+            };
+            return SteerOutcome {
+                mac: plan.mac.clone(),
+                from_ap_id: plan.from_ap_id.clone(),
+                from_ap_name: plan.from_ap_name.clone(),
+                target_ap_id: plan.target_ap_id.clone(),
+                target_ap_name: plan.target_ap_name.clone(),
+                band: Some(plan.band.clone()),
+                rssi: Some(plan.rssi),
+                method: method.to_string(),
+                detail: Some("simulated steer in fixture mode".to_string()),
+                ok: true,
+                simulated: true,
+            };
+        }
+
+        let Some(ap) = self.aps.iter().find(|a| a.id == plan.from_ap_id) else {
+            return SteerOutcome {
+                mac: plan.mac.clone(),
+                from_ap_id: plan.from_ap_id.clone(),
+                from_ap_name: plan.from_ap_name.clone(),
+                target_ap_id: plan.target_ap_id.clone(),
+                target_ap_name: plan.target_ap_name.clone(),
+                band: Some(plan.band.clone()),
+                rssi: Some(plan.rssi),
+                method: "none".to_string(),
+                detail: Some(format!("unknown AP '{}'", plan.from_ap_id)),
+                ok: false,
+                simulated: false,
+            };
+        };
+
+        let runner = self.roaming_write_runner(ap);
+        let target = target_for_ap(ap);
+        let try_btm = method_override == "11v_btm" || (method_override == "auto" && prefer_11v);
+
+        if try_btm {
+            let (target_bssid, op_class, channel, phy_type) = match (
+                plan.target_bssid.as_deref(),
+                plan.target_band.as_deref(),
+                plan.target_channel,
+            ) {
+                (Some(bssid), Some(band), Some(ch)) => {
+                    if let Some((op, phy)) = ieee_op_class_and_phy(band, ch, plan.target_width_mhz) {
+                        (Some(bssid.to_string()), op, ch, phy)
+                    } else {
+                        (None, 0, 0, 0)
+                    }
+                }
+                _ => (None, 0, 0, 0),
+            };
+            let btm_cmd = SshCommand::SteerBtm {
+                iface: plan.from_iface.clone(),
+                mac: plan.mac.clone(),
+                target_bssid,
+                op_class,
+                channel,
+                phy_type,
+            };
+            match runner.run_write_command(&target, &btm_cmd, true) {
+                Ok(_) => {
+                    return SteerOutcome {
+                        mac: plan.mac.clone(),
+                        from_ap_id: plan.from_ap_id.clone(),
+                        from_ap_name: plan.from_ap_name.clone(),
+                        target_ap_id: plan.target_ap_id.clone(),
+                        target_ap_name: plan.target_ap_name.clone(),
+                        band: Some(plan.band.clone()),
+                        rssi: Some(plan.rssi),
+                        method: "11v_btm".to_string(),
+                        detail: None,
+                        ok: true,
+                        simulated: false,
+                    };
+                }
+                Err(btm_err) => {
+                    if method_override == "auto" && allow_kick_fallback {
+                        let kick_cmd = SshCommand::SteerKick {
+                            iface: plan.from_iface.clone(),
+                            mac: plan.mac.clone(),
+                        };
+                        match runner.run_write_command(&target, &kick_cmd, true) {
+                            Ok(_) => {
+                                return SteerOutcome {
+                                    mac: plan.mac.clone(),
+                                    from_ap_id: plan.from_ap_id.clone(),
+                                    from_ap_name: plan.from_ap_name.clone(),
+                                    target_ap_id: plan.target_ap_id.clone(),
+                                    target_ap_name: plan.target_ap_name.clone(),
+                                    band: Some(plan.band.clone()),
+                                    rssi: Some(plan.rssi),
+                                    method: "kick_fallback".to_string(),
+                                    detail: Some(format!(
+                                        "11v BTM failed ({btm_err}); disassociate fallback succeeded"
+                                    )),
+                                    ok: true,
+                                    simulated: false,
+                                };
+                            }
+                            Err(kick_err) => {
+                                return SteerOutcome {
+                                    mac: plan.mac.clone(),
+                                    from_ap_id: plan.from_ap_id.clone(),
+                                    from_ap_name: plan.from_ap_name.clone(),
+                                    target_ap_id: plan.target_ap_id.clone(),
+                                    target_ap_name: plan.target_ap_name.clone(),
+                                    band: Some(plan.band.clone()),
+                                    rssi: Some(plan.rssi),
+                                    method: "kick_fallback".to_string(),
+                                    detail: Some(format!(
+                                        "11v BTM failed ({btm_err}); kick failed ({kick_err})"
+                                    )),
+                                    ok: false,
+                                    simulated: false,
+                                };
+                            }
+                        }
+                    }
+                    return SteerOutcome {
+                        mac: plan.mac.clone(),
+                        from_ap_id: plan.from_ap_id.clone(),
+                        from_ap_name: plan.from_ap_name.clone(),
+                        target_ap_id: plan.target_ap_id.clone(),
+                        target_ap_name: plan.target_ap_name.clone(),
+                        band: Some(plan.band.clone()),
+                        rssi: Some(plan.rssi),
+                        method: "11v_btm".to_string(),
+                        detail: Some(btm_err.to_string()),
+                        ok: false,
+                        simulated: false,
+                    };
+                }
+            }
+        }
+
+        if method_override == "auto" && !allow_kick_fallback {
+            return SteerOutcome {
+                mac: plan.mac.clone(),
+                from_ap_id: plan.from_ap_id.clone(),
+                from_ap_name: plan.from_ap_name.clone(),
+                target_ap_id: plan.target_ap_id.clone(),
+                target_ap_name: plan.target_ap_name.clone(),
+                band: Some(plan.band.clone()),
+                rssi: Some(plan.rssi),
+                method: "none".to_string(),
+                detail: Some("prefer_11v and allow_kick_fallback are both disabled".to_string()),
+                ok: false,
+                simulated: false,
+            };
+        }
+
+        let kick_cmd = SshCommand::SteerKick {
+            iface: plan.from_iface.clone(),
+            mac: plan.mac.clone(),
+        };
+        match runner.run_write_command(&target, &kick_cmd, true) {
+            Ok(_) => SteerOutcome {
+                mac: plan.mac.clone(),
+                from_ap_id: plan.from_ap_id.clone(),
+                from_ap_name: plan.from_ap_name.clone(),
+                target_ap_id: plan.target_ap_id.clone(),
+                target_ap_name: plan.target_ap_name.clone(),
+                band: Some(plan.band.clone()),
+                rssi: Some(plan.rssi),
+                method: "kick".to_string(),
+                detail: None,
+                ok: true,
+                simulated: false,
+            },
+            Err(err) => SteerOutcome {
+                mac: plan.mac.clone(),
+                from_ap_id: plan.from_ap_id.clone(),
+                from_ap_name: plan.from_ap_name.clone(),
+                target_ap_id: plan.target_ap_id.clone(),
+                target_ap_name: plan.target_ap_name.clone(),
+                band: Some(plan.band.clone()),
+                rssi: Some(plan.rssi),
+                method: "kick".to_string(),
+                detail: Some(err.to_string()),
+                ok: false,
+                simulated: false,
+            },
+        }
+    }
+
+    fn sync_neighbors(&self, cached_radios: &[ApRadio]) -> Result<(Vec<ApRadio>, Value), ModuleError> {
+        let radios = if !cached_radios.is_empty() {
+            cached_radios.to_vec()
+        } else {
+            let (fresh, _) = self.collect_radios(&json!({}))?;
+            fresh
+        };
+        let fixture_mode = self.config.fixture_dir.is_some();
+        let mut synced = 0usize;
+        let mut skipped = 0usize;
+        let mut errors: Vec<Value> = Vec::new();
+
+        for r_a in &radios {
+            let Some(ssid_a) = r_a.ssid.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(ap_a) = self.aps.iter().find(|a| a.id == r_a.ap_id) else {
+                continue;
+            };
+            let ssid_hex = ssid_to_hex(ssid_a);
+            for r_b in &radios {
+                if r_b.ap_id == r_a.ap_id {
+                    continue;
+                }
+                if r_b.ssid.as_deref().map(str::trim) != Some(ssid_a) {
+                    continue;
+                }
+                let (Some(bssid), Some(band), Some(ch)) = (
+                    r_b.addr.as_deref(),
+                    r_b.band.as_deref(),
+                    r_b.channel.and_then(|c| u16::try_from(c).ok()),
+                ) else {
+                    skipped += 1;
+                    continue;
+                };
+                let width = r_b.width_mhz.and_then(|w| u16::try_from(w).ok());
+                let Some(nr_hex) = build_11k_neighbor_report_hex(bssid, band, ch, width) else {
+                    skipped += 1;
+                    continue;
+                };
+                if fixture_mode {
+                    synced += 1;
+                    continue;
+                }
+                let runner = self.roaming_write_runner(ap_a);
+                let target = target_for_ap(ap_a);
+                let cmd = SshCommand::SetNeighbor {
+                    iface: r_a.iface.clone(),
+                    bssid: bssid.to_string(),
+                    ssid_hex: ssid_hex.clone(),
+                    nr_hex,
+                };
+                match runner.run_write_command(&target, &cmd, true) {
+                    Ok(_) => synced += 1,
+                    Err(err) => errors.push(json!({
+                        "ap_id": ap_a.id,
+                        "iface": r_a.iface,
+                        "neighbor_bssid": bssid,
+                        "error": err.to_string(),
+                    })),
+                }
+            }
+        }
+
+        let payload = json!({
+            "success": errors.is_empty(),
+            "synced": synced,
+            "skipped": skipped,
+            "simulated": fixture_mode,
+            "errors": errors,
+        });
+        Ok((radios, payload))
     }
 }
 
@@ -1249,18 +2067,205 @@ fn handle_request_shared(
             if let Err(err) = authorize_read(&manifest, action) {
                 return WireResponse::from_error(&err);
             }
-            // Snapshot config/AP list under the mutex and drop the guard before
-            // any blocking SSH/fixture I/O so one slow AP cannot stall other
-            // connections (status, ap_list, other AP reads).
-            let snapshot = {
+            match action.as_str() {
+                // Fast in-memory roaming state reads do not perform SSH I/O.
+                "roaming_status" | "roaming_config_get" | "roaming_events" => {
+                    let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.read_action(action, params) {
+                        Ok(data) => WireResponse::Read { data },
+                        Err(err) => map_error(err),
+                    }
+                }
+                "roaming_probe" => {
+                    let prep = {
+                        let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                        guard
+                            .prepare_read_snapshot()
+                            .map(|s| (s, guard.roaming.cached_radios().to_vec()))
+                    };
+                    let (snapshot, cached_radios) = match prep {
+                        Ok(v) => v,
+                        Err(err) => return map_error(err),
+                    };
+                    let (entries, errors) = snapshot.probe_roaming(params, &cached_radios);
+                    let readiness = {
+                        let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                        for entry in entries {
+                            guard.roaming.update_ap_readiness(entry);
+                        }
+                        guard.roaming.readiness()
+                    };
+                    WireResponse::Read {
+                        data: json!({
+                            "readiness": readiness,
+                            "errors": errors,
+                        }),
+                    }
+                }
+                "ap_radios" => {
+                    let snapshot = {
+                        let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.prepare_read_snapshot()
+                    };
+                    let snapshot = match snapshot {
+                        Ok(s) => s,
+                        Err(err) => return map_error(err),
+                    };
+                    match snapshot.collect_radios(params) {
+                        Ok((radios, errors)) => {
+                            let unfiltered = params.get("iface").and_then(Value::as_str).is_none();
+                            if unfiltered && !radios.is_empty() {
+                                let polled_ids: Vec<String> = filter_aps_for(&snapshot.aps, params)
+                                    .into_iter()
+                                    .map(|a| a.id.clone())
+                                    .collect();
+                                let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.merge_cached_radios(&polled_ids, &radios);
+                            }
+                            WireResponse::Read {
+                                data: json!({
+                                    "radios": radios,
+                                    "count": radios.len(),
+                                    "errors": errors,
+                                }),
+                            }
+                        }
+                        Err(err) => map_error(err),
+                    }
+                }
+                "ap_stations" => {
+                    let prep = {
+                        let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                        guard
+                            .prepare_read_snapshot()
+                            .map(|s| (s, guard.roaming.cached_radios().to_vec()))
+                    };
+                    let (snapshot, cached_radios) = match prep {
+                        Ok(v) => v,
+                        Err(err) => return map_error(err),
+                    };
+                    match snapshot.collect_stations_and_radios(params, &cached_radios) {
+                        Ok((radios, stations, errors)) => {
+                            let (plans, prefer_11v, allow_kick) = {
+                                let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                                let plans = guard.ingest_station_poll(&radios, &stations);
+                                (
+                                    plans,
+                                    guard.roaming.config.prefer_11v,
+                                    guard.roaming.config.allow_kick_fallback,
+                                )
+                            };
+                            if !plans.is_empty() {
+                                let outcomes: Vec<SteerOutcome> = plans
+                                    .iter()
+                                    .map(|plan| {
+                                        snapshot.execute_steer_plan(
+                                            plan,
+                                            prefer_11v,
+                                            allow_kick,
+                                            "auto",
+                                        )
+                                    })
+                                    .collect();
+                                let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.record_steer_outcomes(&outcomes);
+                            }
+                            WireResponse::Read {
+                                data: json!({
+                                    "stations": stations,
+                                    "count": stations.len(),
+                                    "errors": errors,
+                                }),
+                            }
+                        }
+                        Err(err) => map_error(err),
+                    }
+                }
+                _ => {
+                    // Snapshot config/AP list under the mutex and drop the guard before
+                    // any blocking SSH/fixture I/O so one slow AP cannot stall other
+                    // connections (status, ap_list, other AP reads).
+                    let snapshot = {
+                        let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.prepare_read_snapshot()
+                    };
+                    match snapshot {
+                        Ok(snapshot) => match snapshot.read_action(action, params) {
+                            Ok(data) => WireResponse::Read { data },
+                            Err(err) => map_error(err),
+                        },
+                        Err(err) => map_error(err),
+                    }
+                }
+            }
+        }
+        WireRequest::Write { action, params } if action == "roaming_steer" => {
+            let manifest = module_manifest();
+            if let Err(err) = authorize_write(&manifest, action) {
+                return WireResponse::from_error(&err);
+            }
+            let prep = {
                 let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
-                guard.prepare_read_snapshot()
+                if let Err(err) = guard.ensure_initialized() {
+                    Err(err)
+                } else {
+                    guard.requests = guard.requests.saturating_add(1);
+                    guard.prepare_manual_steer(params).and_then(|(plan, method)| {
+                        guard.snapshot_without_counting().map(|snap| {
+                            (
+                                snap,
+                                plan,
+                                method,
+                                guard.roaming.config.prefer_11v,
+                                guard.roaming.config.allow_kick_fallback,
+                            )
+                        })
+                    })
+                }
             };
-            match snapshot {
-                Ok(snapshot) => match snapshot.read_action(action, params) {
-                    Ok(data) => WireResponse::Read { data },
-                    Err(err) => map_error(err),
-                },
+            let (snapshot, plan, method, prefer_11v, allow_kick) = match prep {
+                Ok(v) => v,
+                Err(err) => return map_error(err),
+            };
+            let outcome = snapshot.execute_steer_plan(&plan, prefer_11v, allow_kick, &method);
+            let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.finalize_manual_steer(&plan, outcome) {
+                Ok(data) => WireResponse::Write { data },
+                Err(err) => map_error(err),
+            }
+        }
+        WireRequest::Write { action, .. } if action == "roaming_sync_neighbors" => {
+            let manifest = module_manifest();
+            if let Err(err) = authorize_write(&manifest, action) {
+                return WireResponse::from_error(&err);
+            }
+            let prep = {
+                let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(err) = guard.ensure_initialized() {
+                    Err(err)
+                } else if !guard.roaming.config.active_steering_enabled {
+                    Err(ModuleError::eacces(
+                        "roaming_sync_neighbors is disabled; enable active_steering_enabled in roaming config first",
+                    ))
+                } else {
+                    guard.requests = guard.requests.saturating_add(1);
+                    guard
+                        .snapshot_without_counting()
+                        .map(|snap| (snap, guard.roaming.cached_radios().to_vec()))
+                }
+            };
+            let (snapshot, cached) = match prep {
+                Ok(v) => v,
+                Err(err) => return map_error(err),
+            };
+            match snapshot.sync_neighbors(&cached) {
+                Ok((radios, data)) => {
+                    if cached.is_empty() && !radios.is_empty() {
+                        let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.roaming.update_radios(radios);
+                    }
+                    WireResponse::Write { data }
+                }
                 Err(err) => map_error(err),
             }
         }
@@ -1268,6 +2273,76 @@ fn handle_request_shared(
             let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
             handle_request(&mut guard, request)
         }
+    }
+}
+
+/// Run one quiet background roaming poll without holding the module mutex during SSH I/O.
+pub fn run_background_roaming_poll(module: &Arc<Mutex<ApModule>>) {
+    let prep = {
+        let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.ensure_initialized().is_err() || !guard.has_live_aps() {
+            return;
+        }
+        let Ok(snapshot) = guard.snapshot_without_counting() else {
+            return;
+        };
+        let need_probe = guard.roaming.readiness().per_ap.is_empty();
+        let cached_radios = guard.roaming.cached_radios().to_vec();
+        (snapshot, need_probe, cached_radios)
+    };
+    let (snapshot, need_probe, cached_radios) = prep;
+
+    // Collect radios and stations completely outside the lock.
+    let (fresh_radios, _) = match snapshot.collect_radios(&json!({})) {
+        Ok(v) => v,
+        Err(_) => (Vec::new(), Vec::new()),
+    };
+    let effective_radios = if !fresh_radios.is_empty() {
+        fresh_radios
+    } else {
+        cached_radios
+    };
+    let (station_radios, stations, _) =
+        match snapshot.collect_stations_and_radios(&json!({}), &effective_radios) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+    let polled_radios = if !effective_radios.is_empty() {
+        effective_radios
+    } else {
+        station_radios
+    };
+
+    let probed = if need_probe {
+        let (entries, _) = snapshot.probe_roaming(&json!({}), &polled_radios);
+        entries
+    } else {
+        Vec::new()
+    };
+
+    let (plans, prefer_11v, allow_kick) = {
+        let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+        if !polled_radios.is_empty() {
+            guard.roaming.update_radios(polled_radios.clone());
+        }
+        for entry in probed {
+            guard.roaming.update_ap_readiness(entry);
+        }
+        let plans = guard.ingest_station_poll(&polled_radios, &stations);
+        (
+            plans,
+            guard.roaming.config.prefer_11v,
+            guard.roaming.config.allow_kick_fallback,
+        )
+    };
+
+    if !plans.is_empty() {
+        let outcomes: Vec<SteerOutcome> = plans
+            .iter()
+            .map(|plan| snapshot.execute_steer_plan(plan, prefer_11v, allow_kick, "auto"))
+            .collect();
+        let mut guard = module.lock().unwrap_or_else(|e| e.into_inner());
+        guard.record_steer_outcomes(&outcomes);
     }
 }
 
@@ -1382,11 +2457,29 @@ mod tests {
         assert_eq!(manifest.kind, ModuleKind::L2);
         assert_eq!(
             manifest.read_actions,
-            vec!["ap_list", "ap_health", "ap_radios", "ap_stations"]
+            vec![
+                "ap_list",
+                "ap_health",
+                "ap_radios",
+                "ap_stations",
+                "roaming_status",
+                "roaming_config_get",
+                "roaming_events",
+                "roaming_probe"
+            ]
         );
         assert_eq!(
             manifest.write_actions,
-            vec!["ap_upsert", "ap_remove", "sta_kick", "led_set"]
+            vec![
+                "ap_upsert",
+                "ap_remove",
+                "sta_kick",
+                "led_set",
+                "roaming_config_set",
+                "roaming_steer",
+                "roaming_sync_neighbors",
+                "roaming_events_clear"
+            ]
         );
         assert_eq!(manifest.allowed_paths, vec!["data"]);
         assert_eq!(manifest.ui_entry.as_deref(), Some("ui/index.html"));
@@ -1508,11 +2601,29 @@ mod tests {
                 assert_eq!(kind, ModuleKind::L2);
                 assert_eq!(
                     read_actions,
-                    vec!["ap_list", "ap_health", "ap_radios", "ap_stations"]
+                    vec![
+                        "ap_list",
+                        "ap_health",
+                        "ap_radios",
+                        "ap_stations",
+                        "roaming_status",
+                        "roaming_config_get",
+                        "roaming_events",
+                        "roaming_probe"
+                    ]
                 );
                 assert_eq!(
                     write_actions,
-                    vec!["ap_upsert", "ap_remove", "sta_kick", "led_set"]
+                    vec![
+                        "ap_upsert",
+                        "ap_remove",
+                        "sta_kick",
+                        "led_set",
+                        "roaming_config_set",
+                        "roaming_steer",
+                        "roaming_sync_neighbors",
+                        "roaming_events_clear"
+                    ]
                 );
             }
             other => panic!("unexpected hello: {other:?}"),
@@ -1925,5 +3036,190 @@ mod tests {
         assert!(!js.contains("innerHTML"), "UI must never use innerHTML");
         let css = include_str!("../ui/style.css");
         assert!(css.contains("prefers-color-scheme: dark"));
+    }
+
+    #[test]
+    fn roaming_steer_and_sync_fail_closed_when_disabled_and_succeed_in_fixture_mode() {
+        let td = TempRoot::new("roaming-gate");
+        let cfg = ApModuleConfig::new(&td.0).with_fixture_dir(fixture_dir());
+        let mut module = ApModule::new(cfg);
+        let ctx = ModuleContext::new(&td.0, MODULE_ID);
+        module.start(&ctx).expect("start");
+
+        // Poll radios & stations so tracker populates station/radio cache.
+        let _ = handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "ap_radios".into(),
+                params: json!({}),
+            },
+        );
+        let _ = handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "ap_stations".into(),
+                params: json!({}),
+            },
+        );
+
+        // Probe readiness works in read-only mode.
+        let probe = handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "roaming_probe".into(),
+                params: json!({}),
+            },
+        );
+        match probe {
+            WireResponse::Read { data } => {
+                assert_eq!(data["readiness"]["k11"], json!(true));
+                assert_eq!(data["readiness"]["v11"], json!(true));
+                assert_eq!(data["readiness"]["per_ap"][0]["ap_id"], json!("fixture-ap"));
+            }
+            other => panic!("unexpected roaming_probe response: {other:?}"),
+        }
+
+        // Default config has active_steering_enabled == false -> EACCES for steer & sync.
+        for action in ["roaming_steer", "roaming_sync_neighbors"] {
+            let resp = handle_request(
+                &mut module,
+                &WireRequest::Write {
+                    action: action.into(),
+                    params: json!({
+                        "ap_id": "fixture-ap",
+                        "iface": "wlan0",
+                        "mac": "02:00:00:00:00:01"
+                    }),
+                },
+            );
+            match resp {
+                WireResponse::Error { code, .. } => assert_eq!(code, "EACCES"),
+                other => panic!("expected EACCES for {action}, got {other:?}"),
+            }
+        }
+
+        // Enable active steering via roaming_config_set and verify 0600 persistence.
+        let set = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "roaming_config_set".into(),
+                params: json!({
+                    "active_steering_enabled": true,
+                    "preset": "aggressive"
+                }),
+            },
+        );
+        match set {
+            WireResponse::Write { data } => {
+                assert_eq!(data["success"], json!(true));
+                assert_eq!(data["config"]["active_steering_enabled"], json!(true));
+                assert_eq!(data["config"]["min_rssi_5g"], json!(-70));
+            }
+            other => panic!("unexpected roaming_config_set response: {other:?}"),
+        }
+        let roaming_cfg_path = td.0.join("data/roaming.json");
+        assert!(roaming_cfg_path.is_file());
+        assert_eq!(
+            fs::symlink_metadata(&roaming_cfg_path)
+                .expect("stat roaming.json")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // Now roaming_steer succeeds in fixture mode (simulated without SSH) & persists events.
+        let steer = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "roaming_steer".into(),
+                params: json!({
+                    "mac": "02:00:00:00:00:01"
+                }),
+            },
+        );
+        match steer {
+            WireResponse::Write { data } => {
+                assert_eq!(data["success"], json!(true));
+                assert_eq!(data["simulated"], json!(true));
+                assert_eq!(data["method"], json!("fixture_11v_btm"));
+                assert_eq!(data["ap_id"], json!("fixture-ap"));
+                assert_eq!(data["iface"], json!("wlan0"));
+            }
+            other => panic!("unexpected roaming_steer response: {other:?}"),
+        }
+        let events_path = td.0.join("data/roaming_events.json");
+        assert!(events_path.is_file());
+        assert_eq!(
+            fs::symlink_metadata(&events_path)
+                .expect("stat roaming_events.json")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // roaming_sync_neighbors succeeds in fixture mode once active steering is enabled.
+        let sync = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "roaming_sync_neighbors".into(),
+                params: json!({}),
+            },
+        );
+        match sync {
+            WireResponse::Write { data } => {
+                assert_eq!(data["success"], json!(true));
+                assert_eq!(data["simulated"], json!(true));
+            }
+            other => panic!("unexpected roaming_sync_neighbors response: {other:?}"),
+        }
+
+        // roaming_events returns recorded steer_sent; roaming_events_clear empties it.
+        let evs = handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "roaming_events".into(),
+                params: json!({"kind": "steer_sent"}),
+            },
+        );
+        match evs {
+            WireResponse::Read { data } => {
+                assert_eq!(data["count"], json!(1));
+                assert_eq!(data["events"][0]["kind"], json!("steer_sent"));
+            }
+            other => panic!("unexpected roaming_events response: {other:?}"),
+        }
+
+        let clear = handle_request(
+            &mut module,
+            &WireRequest::Write {
+                action: "roaming_events_clear".into(),
+                params: json!({}),
+            },
+        );
+        match clear {
+            WireResponse::Write { data } => {
+                assert_eq!(data["success"], json!(true));
+                assert_eq!(data["cleared"], json!(1));
+            }
+            other => panic!("unexpected roaming_events_clear response: {other:?}"),
+        }
+
+        let status = handle_request(
+            &mut module,
+            &WireRequest::Read {
+                action: "roaming_status".into(),
+                params: json!({}),
+            },
+        );
+        match status {
+            WireResponse::Read { data } => {
+                assert_eq!(data["events_count"], json!(0));
+                assert_eq!(data["fixture_mode"], json!(true));
+                assert_eq!(data["config"]["active_steering_enabled"], json!(true));
+            }
+            other => panic!("unexpected roaming_status response: {other:?}"),
+        }
     }
 }

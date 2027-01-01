@@ -109,13 +109,36 @@ pub enum SshCommand {
     QcaListSta { iface: String },
     IwStationDump { iface: String },
     SystemHealth,
+    RoamingProbe { ifaces: Vec<String> },
     StaKick { iface: String, mac: String },
     LedSet { state: String },
+    SteerBtm {
+        iface: String,
+        mac: String,
+        target_bssid: Option<String>,
+        op_class: u8,
+        channel: u16,
+        phy_type: u8,
+    },
+    SteerKick { iface: String, mac: String },
+    SetNeighbor {
+        iface: String,
+        bssid: String,
+        ssid_hex: String,
+        nr_hex: String,
+    },
 }
 
 impl SshCommand {
     pub fn is_write(&self) -> bool {
-        matches!(self, Self::StaKick { .. } | Self::LedSet { .. })
+        matches!(
+            self,
+            Self::StaKick { .. }
+                | Self::LedSet { .. }
+                | Self::SteerBtm { .. }
+                | Self::SteerKick { .. }
+                | Self::SetNeighbor { .. }
+        )
     }
 
     pub fn action(&self) -> &'static str {
@@ -124,8 +147,12 @@ impl SshCommand {
             Self::QcaListSta { .. } => "qca_list_sta",
             Self::IwStationDump { .. } => "iw_station_dump",
             Self::SystemHealth => "system_health",
+            Self::RoamingProbe { .. } => "roaming_probe",
             Self::StaKick { .. } => "sta_kick",
             Self::LedSet { .. } => "led_set",
+            Self::SteerBtm { .. } => "steer_btm",
+            Self::SteerKick { .. } => "steer_kick",
+            Self::SetNeighbor { .. } => "set_neighbor",
         }
     }
 
@@ -147,12 +174,145 @@ impl SshCommand {
                  printf '__ZORA_THERMAL__\\n'; cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null"
                     .to_string(),
             ),
+            Self::RoamingProbe { ifaces } => {
+                if ifaces.len() > 16 {
+                    return Err(ModuleError::einval("too many probe interfaces (max 16)"));
+                }
+                let mut valid_ifaces = Vec::with_capacity(ifaces.len());
+                for raw in ifaces {
+                    let iface = validate_iface(raw)?;
+                    if !valid_ifaces.contains(&iface) {
+                        valid_ifaces.push(iface);
+                    }
+                }
+                let iface_list = valid_ifaces.join(" ");
+                let hostapd_section = if valid_ifaces.is_empty() {
+                    "printf '__ZORA_HOSTAPD__\\n'; \
+                     for d in /var/run/hostapd /tmp/run/hostapd /var/run/hostapd-* /tmp/run/hostapd-*; do \
+                       [ -d \"$d\" ] || continue; \
+                       for s in \"$d\"/*; do \
+                         [ -S \"$s\" ] || continue; \
+                         iface=$(basename \"$s\"); \
+                         [ \"$iface\" = \"global\" ] && continue; \
+                         printf 'IFACE=%s CTRL_DIR=%s\\n' \"$iface\" \"$d\"; \
+                         hostapd_cli -p \"$d\" -i \"$iface\" get_config 2>/dev/null \
+                           | grep -iE '^(bssid|ssid|rrm_neighbor_report|rrm_beacon_report|bss_transition|ieee80211r|mobility_domain|ft_over_ds)='; \
+                       done; \
+                     done;"
+                        .to_string()
+                } else {
+                    format!(
+                        "printf '__ZORA_HOSTAPD__\\n'; \
+                         for iface in {iface_list}; do \
+                           for d in /var/run/hostapd /tmp/run/hostapd /var/run/hostapd-* /tmp/run/hostapd-*; do \
+                             if [ -S \"$d/$iface\" ]; then \
+                               printf 'IFACE=%s CTRL_DIR=%s\\n' \"$iface\" \"$d\"; \
+                               hostapd_cli -p \"$d\" -i \"$iface\" get_config 2>/dev/null \
+                                 | grep -iE '^(bssid|ssid|rrm_neighbor_report|rrm_beacon_report|bss_transition|ieee80211r|mobility_domain|ft_over_ds)='; \
+                               break; \
+                             fi; \
+                           done; \
+                         done;"
+                    )
+                };
+                let wifitool_section = if valid_ifaces.is_empty() {
+                    "printf '__ZORA_WIFITOOL__\\n';".to_string()
+                } else {
+                    format!(
+                        "printf '__ZORA_WIFITOOL__\\n'; \
+                         if command -v wifitool >/dev/null 2>&1; then \
+                           for iface in {iface_list}; do \
+                             rrm=$(wifitool \"$iface\" rrm_sta_list 2>/dev/null | grep -icE '([0-9a-f]{{2}}:){{5}}[0-9a-f]{{2}}' || true); \
+                             btm=$(wifitool \"$iface\" btm_sta_list 2>/dev/null | grep -icE '([0-9a-f]{{2}}:){{5}}[0-9a-f]{{2}}' || true); \
+                             printf 'IFACE=%s RRM_STA=%s BTM_STA=%s\\n' \"$iface\" \"$rrm\" \"$btm\"; \
+                           done; \
+                         fi;"
+                    )
+                };
+                Ok(format!(
+                    "printf '__ZORA_TOOLS__\\n'; \
+                     for t in hostapd_cli wifitool uci iw; do \
+                       command -v \"$t\" >/dev/null 2>&1 && printf '%s=1\\n' \"$t\" || printf '%s=0\\n' \"$t\"; \
+                     done; \
+                     {hostapd_section} \
+                     printf '__ZORA_UCI__\\n'; \
+                     uci show wireless 2>/dev/null | grep -iE '\\.(wnm|rrm|ieee80211k|ieee80211v|ieee80211r|bss_transition|mobility_domain|ft_over_ds)='; \
+                     {wifitool_section} true"
+                ))
+            }
             Self::StaKick { iface, mac } => {
                 let iface = validate_iface(iface)?;
                 let mac = validate_mac(mac)?;
                 Ok(format!("wlanconfig {iface} kickmac {mac}"))
             }
             Self::LedSet { .. } => Err(unsupported("led_set is not supported by any built-in driver")),
+            Self::SteerBtm {
+                iface,
+                mac,
+                target_bssid,
+                op_class,
+                channel,
+                phy_type,
+            } => {
+                let iface = validate_iface(iface)?;
+                let mac = validate_mac(mac)?;
+                let neighbor_arg = match target_bssid.as_deref() {
+                    Some(raw_bssid) => {
+                        let bssid = validate_mac(raw_bssid)?;
+                        let chan = validate_channel(*channel)?;
+                        format!(" neighbor={bssid},0x00000000,{op_class},{chan},{phy_type}")
+                    }
+                    None => String::new(),
+                };
+                Ok(format!(
+                    "d=\"\"; \
+                     for dir in /var/run/hostapd /tmp/run/hostapd /var/run/hostapd-* /tmp/run/hostapd-*; do \
+                       if [ -S \"$dir/{iface}\" ]; then d=\"$dir\"; break; fi; \
+                     done; \
+                     [ -n \"$d\" ] || {{ echo \"hostapd ctrl socket not found for {iface}\" >&2; exit 1; }}; \
+                     out=$(hostapd_cli -p \"$d\" -i \"{iface}\" bss_tm_req {mac} pref=1 abridged=1 disassoc_imminent=1 disassoc_timer=10{neighbor_arg} 2>&1); \
+                     rc=$?; printf '%s\\n' \"$out\"; \
+                     [ \"$rc\" -eq 0 ] && case \"$out\" in *OK*) exit 0;; *) exit 1;; esac; \
+                     exit \"$rc\""
+                ))
+            }
+            Self::SteerKick { iface, mac } => {
+                let iface = validate_iface(iface)?;
+                let mac = validate_mac(mac)?;
+                Ok(format!(
+                    "d=\"\"; \
+                     for dir in /var/run/hostapd /tmp/run/hostapd /var/run/hostapd-* /tmp/run/hostapd-*; do \
+                       if [ -S \"$dir/{iface}\" ]; then d=\"$dir\"; break; fi; \
+                     done; \
+                     if [ -n \"$d\" ] && command -v hostapd_cli >/dev/null 2>&1; then \
+                       out=$(hostapd_cli -p \"$d\" -i \"{iface}\" disassociate {mac} reason=5 2>&1); \
+                       case \"$out\" in *OK*) printf '%s\\n' \"$out\"; exit 0;; esac; \
+                     fi; \
+                     iw dev {iface} station del {mac}"
+                ))
+            }
+            Self::SetNeighbor {
+                iface,
+                bssid,
+                ssid_hex,
+                nr_hex,
+            } => {
+                let iface = validate_iface(iface)?;
+                let bssid = validate_mac(bssid)?;
+                let ssid_hex = validate_hex(ssid_hex, 64)?;
+                let nr_hex = validate_hex(nr_hex, 128)?;
+                Ok(format!(
+                    "d=\"\"; \
+                     for dir in /var/run/hostapd /tmp/run/hostapd /var/run/hostapd-* /tmp/run/hostapd-*; do \
+                       if [ -S \"$dir/{iface}\" ]; then d=\"$dir\"; break; fi; \
+                     done; \
+                     [ -n \"$d\" ] || {{ echo \"hostapd ctrl socket not found for {iface}\" >&2; exit 1; }}; \
+                     out=$(hostapd_cli -p \"$d\" -i \"{iface}\" set_neighbor {bssid} ssid={ssid_hex} nr={nr_hex} 2>&1); \
+                     rc=$?; printf '%s\\n' \"$out\"; \
+                     [ \"$rc\" -eq 0 ] && case \"$out\" in *OK*) exit 0;; *) exit 1;; esac; \
+                     exit \"$rc\""
+                ))
+            }
         }
     }
 }
@@ -256,6 +416,26 @@ pub fn validate_mac(raw: &str) -> Result<String, ModuleError> {
         return Err(ModuleError::einval("MAC must be a unicast client address"));
     }
     Ok(mac)
+}
+
+/// Strictly validate an even-length hexadecimal string (e.g. SSID hex or 802.11k NR hex).
+pub fn validate_hex(raw: &str, max_len: usize) -> Result<String, ModuleError> {
+    if raw.is_empty()
+        || raw.len() > max_len
+        || (raw.len() & 1) != 0
+        || !raw.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(ModuleError::einval("invalid hexadecimal value"));
+    }
+    Ok(raw.to_ascii_lowercase())
+}
+
+/// Strictly validate a Wi-Fi channel number (2.4GHz / 5GHz / 6GHz).
+pub fn validate_channel(channel: u16) -> Result<u16, ModuleError> {
+    if channel == 0 || channel > 233 {
+        return Err(ModuleError::einval("invalid Wi-Fi channel (expected 1..=233)"));
+    }
+    Ok(channel)
 }
 
 /// Validate a key-file path relative to the confined `data/` directory.
@@ -884,6 +1064,117 @@ mod tests {
             )
             .expect_err("read runner rejects writes");
         assert_eq!(err.code, ErrorCode::Eacces);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn roaming_commands_validate_inputs_and_enforce_write_gate() {
+        let root = temp_root("roaming-cmds");
+        let target = SshTarget::new("192.0.2.10", "root");
+        let read_only = SshRunner::new(&root, SshPolicy::default());
+
+        // RoamingProbe is read-only and emits all 4 sections without reading secrets.
+        let probe = SshCommand::RoamingProbe {
+            ifaces: vec!["wl0".into(), "wl1".into()],
+        };
+        assert!(!probe.is_write());
+        let probe_cmd = probe.remote_command().expect("valid probe");
+        assert!(probe_cmd.contains("__ZORA_TOOLS__"));
+        assert!(probe_cmd.contains("__ZORA_HOSTAPD__"));
+        assert!(probe_cmd.contains("__ZORA_UCI__"));
+        assert!(probe_cmd.contains("__ZORA_WIFITOOL__"));
+        assert!(!probe_cmd.contains("passphrase"));
+        assert!(!probe_cmd.contains("wpa_psk"));
+
+        // Reject shell injection in probe ifaces.
+        assert!(SshCommand::RoamingProbe {
+            ifaces: vec!["wl0;id".into()],
+        }
+        .remote_command()
+        .is_err());
+
+        // SteerBtm validates iface, mac, target_bssid, channel and builds bss_tm_req.
+        let btm = SshCommand::SteerBtm {
+            iface: "wl0".into(),
+            mac: "02:AA:BB:CC:DD:01".into(),
+            target_bssid: Some("02:11:22:33:44:55".into()),
+            op_class: 115,
+            channel: 36,
+            phy_type: 9,
+        };
+        assert!(btm.is_write());
+        let btm_cmd = btm.remote_command().expect("valid btm");
+        assert!(btm_cmd.contains("bss_tm_req 02:aa:bb:cc:dd:01"));
+        assert!(btm_cmd.contains("neighbor=02:11:22:33:44:55,0x00000000,115,36,9"));
+        // Read-only runner rejects SteerBtm.
+        assert_eq!(
+            read_only.run_read(&target, &btm).expect_err("reject write").code,
+            ErrorCode::Eacces
+        );
+        assert_eq!(
+            read_only
+                .run_write_command(&target, &btm, true)
+                .expect_err("reject when allow_writes=false")
+                .code,
+            ErrorCode::Eacces
+        );
+
+        // Reject bad target_bssid / channel / iface / mac.
+        assert!(SshCommand::SteerBtm {
+            iface: "wl0".into(),
+            mac: "02:aa:bb:cc:dd:01".into(),
+            target_bssid: Some("02:11:22:33:44:55;reboot".into()),
+            op_class: 115,
+            channel: 36,
+            phy_type: 9,
+        }
+        .remote_command()
+        .is_err());
+        assert!(SshCommand::SteerBtm {
+            iface: "wl0".into(),
+            mac: "02:aa:bb:cc:dd:01".into(),
+            target_bssid: Some("02:11:22:33:44:55".into()),
+            op_class: 115,
+            channel: 0,
+            phy_type: 9,
+        }
+        .remote_command()
+        .is_err());
+
+        // SteerKick tries hostapd_cli disassociate and falls back to iw station del.
+        let kick = SshCommand::SteerKick {
+            iface: "wlan0".into(),
+            mac: "02:aa:bb:cc:dd:01".into(),
+        };
+        assert!(kick.is_write());
+        let kick_cmd = kick.remote_command().expect("valid kick");
+        assert!(kick_cmd.contains("disassociate 02:aa:bb:cc:dd:01 reason=5"));
+        assert!(kick_cmd.contains("iw dev wlan0 station del 02:aa:bb:cc:dd:01"));
+        assert!(SshCommand::SteerKick {
+            iface: "wlan0$(id)".into(),
+            mac: "02:aa:bb:cc:dd:01".into(),
+        }
+        .remote_command()
+        .is_err());
+
+        // SetNeighbor validates iface, bssid, ssid_hex, nr_hex.
+        let neighbor = SshCommand::SetNeighbor {
+            iface: "wl0".into(),
+            bssid: "02:11:22:33:44:55".into(),
+            ssid_hex: "5a6f7261".into(),
+            nr_hex: "02112233445500000000732409".into(),
+        };
+        assert!(neighbor.is_write());
+        let nr_cmd = neighbor.remote_command().expect("valid set_neighbor");
+        assert!(nr_cmd.contains(
+            "set_neighbor 02:11:22:33:44:55 ssid=5a6f7261 nr=02112233445500000000732409"
+        ));
+        for bad_hex in ["", "abc", "zz11", "5a6f;id", "5a 6f"] {
+            assert!(validate_hex(bad_hex, 64).is_err(), "bad hex rejected: {bad_hex}");
+        }
+        assert!(validate_channel(0).is_err());
+        assert!(validate_channel(234).is_err());
+        assert_eq!(validate_channel(36).expect("ch 36"), 36);
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -82,9 +82,21 @@ fn binary_serves_private_uds_frames_and_stops_cleanly() {
     )
     .expect("hello");
     match hello {
-        WireResponse::Hello { id, kind, .. } => {
+        WireResponse::Hello {
+            id,
+            version,
+            kind,
+            read_actions,
+            write_actions,
+            ..
+        } => {
             assert_eq!(id, "zora.ap.ssh");
+            assert_eq!(version, "0.2.0");
             assert_eq!(kind.as_str(), "l2");
+            assert!(read_actions.contains(&"roaming_status".to_string()));
+            assert!(read_actions.contains(&"roaming_probe".to_string()));
+            assert!(write_actions.contains(&"roaming_config_set".to_string()));
+            assert!(write_actions.contains(&"roaming_steer".to_string()));
         }
         other => panic!("unexpected hello response: {other:?}"),
     }
@@ -118,6 +130,67 @@ fn binary_serves_private_uds_frames_and_stops_cleanly() {
             assert_eq!(data["count"], json!(2));
         }
         other => panic!("unexpected ap_stations response: {other:?}"),
+    }
+
+    let roaming_status = exchange(
+        &mut client,
+        &WireRequest::Read {
+            action: "roaming_status".into(),
+            params: json!({}),
+        },
+    )
+    .expect("roaming_status");
+    match roaming_status {
+        WireResponse::Read { data } => {
+            assert_eq!(data["config"]["active_steering_enabled"], json!(false));
+            assert_eq!(data["fixture_mode"], json!(true));
+        }
+        other => panic!("unexpected roaming_status response: {other:?}"),
+    }
+
+    let steer_denied = exchange(
+        &mut client,
+        &WireRequest::Write {
+            action: "roaming_steer".into(),
+            params: json!({"mac": "02:00:00:00:00:01"}),
+        },
+    )
+    .expect("roaming_steer denied");
+    match steer_denied {
+        WireResponse::Error { code, .. } => assert_eq!(code, "EACCES"),
+        other => panic!("expected EACCES for roaming_steer, got {other:?}"),
+    }
+
+    let enable = exchange(
+        &mut client,
+        &WireRequest::Write {
+            action: "roaming_config_set".into(),
+            params: json!({"active_steering_enabled": true}),
+        },
+    )
+    .expect("roaming_config_set");
+    match enable {
+        WireResponse::Write { data } => {
+            assert_eq!(data["config"]["active_steering_enabled"], json!(true));
+        }
+        other => panic!("unexpected roaming_config_set response: {other:?}"),
+    }
+
+    let steer_ok = exchange(
+        &mut client,
+        &WireRequest::Write {
+            action: "roaming_steer".into(),
+            params: json!({"mac": "02:00:00:00:00:01"}),
+        },
+    )
+    .expect("roaming_steer fixture");
+    match steer_ok {
+        WireResponse::Write { data } => {
+            assert_eq!(data["success"], json!(true));
+            assert_eq!(data["simulated"], json!(true));
+            assert_eq!(data["method"], json!("fixture_11v_btm"));
+        }
+        other => panic!("unexpected roaming_steer response: {other:?}"),
     }
 
     let stop = exchange(&mut client, &WireRequest::Stop).expect("stop");

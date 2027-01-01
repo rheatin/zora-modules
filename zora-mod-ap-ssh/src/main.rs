@@ -20,7 +20,8 @@ use std::thread;
 use std::time::Duration;
 
 use zora_mod_ap_ssh::{
-    module_manifest, serve_connection_shared, ApModule, ApModuleConfig, MODULE_ID,
+    module_manifest, run_background_roaming_poll, serve_connection_shared, ApModule,
+    ApModuleConfig, MODULE_ID,
 };
 use zora_module::{
     peer_credentials_supported, set_socket_timeouts, verify_peer_credentials, ModuleContext,
@@ -189,6 +190,33 @@ fn main() {
     let gid = unsafe { libc::getgid() };
     let verify_creds = peer_credentials_supported();
 
+    let poll_handle = {
+        let poll_module = Arc::clone(&module);
+        let poll_shutdown = Arc::clone(&shutdown);
+        thread::spawn(move || {
+            let mut elapsed_sec = 0u64;
+            while !poll_shutdown.load(Ordering::SeqCst) {
+                for _ in 0..4 {
+                    if poll_shutdown.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+                elapsed_sec = elapsed_sec.saturating_add(1);
+                let (poll_sec, has_live) = {
+                    let guard = poll_module.lock().unwrap_or_else(|e| e.into_inner());
+                    (guard.roaming_poll_sec().max(5), guard.has_live_aps())
+                };
+                if elapsed_sec >= poll_sec {
+                    elapsed_sec = 0;
+                    if has_live && !poll_shutdown.load(Ordering::SeqCst) {
+                        run_background_roaming_poll(&poll_module);
+                    }
+                }
+            }
+        })
+    };
+
     eprintln!(
         "zora-mod-ap-ssh listening on {} (fixture_mode={}, writes={})",
         socket.display(),
@@ -247,5 +275,7 @@ fn main() {
             }
         }
     }
+    shutdown.store(true, Ordering::SeqCst);
+    let _ = poll_handle.join();
     let _ = fs::remove_file(&socket);
 }
