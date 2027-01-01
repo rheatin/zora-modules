@@ -1,6 +1,6 @@
 [package]
 name = "zora-mod-ap-ssh"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT"
 description = "Zora L2 hot-loadable access-point SSH telemetry module (Qualcomm RD08 wlanconfig + iw nl80211)"

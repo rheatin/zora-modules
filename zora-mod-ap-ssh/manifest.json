@@ -1,6 +1,6 @@
 {
   "id": "zora.ap.ssh",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "kind": "l2",
   "scope": "remote",
   "min_zorad_version": "4.4.0",
@@ -28,7 +28,7 @@
   ],
   "allowed_paths": ["data"],
   "ui_entry": "ui/index.html",
-  "sha256": "afa4872a38c4089be81c6897bf3bb81a2d8a8cf5603c9b243c0b1cafae402217",
+  "sha256": "a5b20293c9300256208f6aacce40c3f0448578999a86bb688bd45603eb9c401b",
   "signature": null,
   "limits": {
     "mem_mb": 32,
