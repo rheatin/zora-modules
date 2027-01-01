@@ -611,15 +611,6 @@ impl SharedState {
                     "tone": if qos_consumer.active { "ok" } else { "warn" },
                     "mono": false,
                 },
-                {
-                    "key": { "zh": "实现方式", "en": "Mechanism" },
-                    "value": {
-                        "zh": "直连对局 UDP 精准标 EF (90s 自动过期) · 代理流量与大包更新不参与",
-                        "en": "Direct UDP match flows tagged EF (90s expiry) · Proxied & bulk updates excluded",
-                    },
-                    "tone": "muted",
-                    "mono": false,
-                },
             ],
         }));
 
@@ -2011,15 +2002,23 @@ mod tests {
         assert_eq!(blocks[1]["items"][0]["inspect_ip"], json!("192.168.1.105"));
 
         assert_eq!(blocks[2]["type"], json!("kv"));
-        assert_eq!(blocks[2]["rows"].as_array().unwrap().len(), 2);
+        let kv_rows = blocks[2]["rows"].as_array().unwrap();
+        assert_eq!(kv_rows.len(), 1);
         assert_eq!(
-            blocks[2]["rows"][0]["key"],
+            kv_rows[0]["key"],
             json!({ "zh": "QoS 消费端", "en": "QoS Consumer" })
         );
-        assert_eq!(
-            blocks[2]["rows"][1]["key"],
-            json!({ "zh": "实现方式", "en": "Mechanism" })
-        );
+        assert!(!kv_rows.iter().any(|r| {
+            r["key"]["en"] == json!("Mechanism") || r["key"]["zh"] == json!("实现方式")
+        }));
+        assert!(data["description"]["zh"]
+            .as_str()
+            .unwrap()
+            .contains("DSCP EF (46)"));
+        assert!(data["description"]["en"]
+            .as_str()
+            .unwrap()
+            .contains("DSCP EF (46)"));
 
         // Config fields & sections
         let config = &data["config"];
@@ -2748,7 +2747,7 @@ mod tests {
                 .find(|b| b["type"] == json!("kv"))
                 .expect("kv block present");
             let rows = kv_block["rows"].as_array().unwrap();
-            assert_eq!(rows.len(), 2);
+            assert_eq!(rows.len(), 1);
             assert_eq!(
                 rows[0]["key"],
                 json!({ "zh": "QoS 消费端", "en": "QoS Consumer" })
@@ -2761,10 +2760,9 @@ mod tests {
             if expected_active {
                 assert_eq!(rows[0]["value"], json!(expected_detail));
             }
-            assert_eq!(
-                rows[1]["key"],
-                json!({ "zh": "实现方式", "en": "Mechanism" })
-            );
+            assert!(!rows.iter().any(|r| {
+                r["key"]["en"] == json!("Mechanism") || r["key"]["zh"] == json!("实现方式")
+            }));
 
             if !expected_active {
                 assert_eq!(
