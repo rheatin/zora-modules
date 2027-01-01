@@ -11,6 +11,7 @@
 //! confined data directory (`ConfinedDir`), zero root / zero `CAP_NET_RAW` / zero
 //! firewall mutation.
 
+pub mod dscp;
 pub mod engine;
 pub mod http;
 
@@ -36,7 +37,8 @@ use zora_module::{
 
 use crate::engine::{
     builtin_presets, execute_benchmark, now_unix_secs, BufferbloatConfig, BufferbloatRunRecord,
-    CustomSource, LiveRunState, RunTiming, MAX_CUSTOM_SOURCES, MAX_HISTORY, MAX_NOTE_CHARS,
+    CustomSource, LiveRunState, RunTiming, ScenarioScores, MAX_CUSTOM_SOURCES, MAX_HISTORY,
+    MAX_NOTE_CHARS, MAX_WARMUP_MS,
 };
 use crate::http::ParsedUrl;
 
@@ -420,6 +422,7 @@ impl BufferbloatModule {
                 started_ts: now_unix_secs(),
                 elapsed_ms: 0,
                 current_rtt_ms: None,
+                current_ef_rtt_ms: None,
                 current_mbps: 0.0,
                 idle: None,
                 download: None,
@@ -427,6 +430,8 @@ impl BufferbloatModule {
                 samples: Vec::new(),
                 error: None,
                 last_result: lv.last_result.clone(),
+                dscp: None,
+                scenarios: ScenarioScores::default(),
             };
         }
 
@@ -460,6 +465,8 @@ impl BufferbloatModule {
                     lv.idle = Some(rec.idle.clone());
                     lv.download = Some(rec.download.clone());
                     lv.upload = Some(rec.upload.clone());
+                    lv.dscp = Some(rec.dscp.clone());
+                    lv.scenarios = rec.scenarios.clone();
                     lv.error = None;
                     lv.last_result = Some(rec);
                 }
@@ -520,9 +527,11 @@ impl BufferbloatModule {
             "history_count": st.history.len(),
             "preset_id": st.config.preset_id,
             "schedule_enabled": st.config.schedule_enabled,
+            "dscp_probe_enabled": st.config.dscp_probe_enabled,
             "latest_grade": latest.map(|r| r.grade.as_str()),
             "latest_ts": latest.map(|r| r.ts),
             "latest_rpm": latest.map(|r| r.rpm_loaded),
+            "latest_dscp_status": latest.map(|r| r.dscp.status.as_str()),
         })
     }
 
@@ -531,6 +540,16 @@ impl BufferbloatModule {
         let mut lv = self.live.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if lv.last_result.is_none() {
             lv.last_result = st.history.first().cloned();
+        }
+        if !lv.running {
+            if let Some(ref r) = lv.last_result {
+                if lv.dscp.is_none() {
+                    lv.dscp = Some(r.dscp.clone());
+                }
+                if lv.scenarios.gaming.level.is_empty() {
+                    lv.scenarios = r.scenarios.clone();
+                }
+            }
         }
         let mut out = serde_json::to_value(&lv).unwrap_or_else(|_| json!({}));
         if let Some(obj) = out.as_object_mut() {
@@ -629,6 +648,27 @@ impl BufferbloatModule {
         if let Some(cd) = params.get("cooldown_min").and_then(Value::as_u64) {
             next.cooldown_min = (cd as u32).clamp(60, 10_080);
         }
+        if let Some(b) = params.get("dscp_probe_enabled").and_then(Value::as_bool) {
+            next.dscp_probe_enabled = b;
+        }
+        if let Some(w) = params
+            .get("warmup_ms")
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+        {
+            next.warmup_ms = w.min(MAX_WARMUP_MS);
+        }
+        if let Some(v) = params.get("download_url_override") {
+            next.download_url_override = parse_opt_url_override(v, "download_url_override")?;
+        }
+        if let Some(v) = params.get("upload_url_override") {
+            next.upload_url_override = parse_opt_url_override(v, "upload_url_override")?;
+        }
+        if let Some(v) = params.get("probe_url_override") {
+            next.probe_url_override = parse_opt_url_override(v, "probe_url_override")?;
+        }
+
+        // Re-validate final resolved source with overrides applied.
+        next.resolve_source(None).map_err(ModuleError::einval)?;
 
         st.config = next;
         st.persist_config()?;
@@ -686,6 +726,8 @@ impl BufferbloatModule {
         st.persist_history()?;
         let mut lv = self.live.lock().unwrap_or_else(|e| e.into_inner());
         lv.last_result = None;
+        lv.dscp = None;
+        lv.scenarios = ScenarioScores::default();
         Ok(json!({ "ok": true, "count": 0 }))
     }
 
@@ -771,6 +813,12 @@ impl BufferbloatModule {
                         "label": { "zh": "每日低频定时自检", "en": "Daily Scheduled Test" },
                         "value": st.config.schedule_enabled,
                     },
+                    {
+                        "key": "dscp_probe_enabled",
+                        "type": "bool",
+                        "label": { "zh": "DSCP EF 优先队列探针", "en": "DSCP EF Priority Probe" },
+                        "value": st.config.dscp_probe_enabled,
+                    },
                 ],
                 "sections": [],
             },
@@ -849,6 +897,23 @@ fn parse_opt_positive_f64(v: &Value, max_val: f64) -> Result<Option<f64>, Module
         return Ok(if n == 0.0 { None } else { Some(n) });
     }
     Err(ModuleError::einval("expected number or null"))
+}
+
+fn parse_opt_url_override(v: &Value, field: &str) -> Result<String, ModuleError> {
+    if v.is_null() {
+        return Ok(String::new());
+    }
+    let Some(s) = v.as_str() else {
+        return Err(ModuleError::einval(format!(
+            "{field} must be a string or null"
+        )));
+    };
+    let clean = s.trim();
+    if clean.is_empty() {
+        return Ok(String::new());
+    }
+    ParsedUrl::parse(clean).map_err(|e| ModuleError::einval(format!("{field}: {e}")))?;
+    Ok(clean.to_string())
 }
 
 impl ZoraModule for BufferbloatModule {
@@ -1394,7 +1459,31 @@ mod tests {
             rec["grade"]
         );
         assert!(rec["rpm_loaded"].as_u64().unwrap_or(0) > 0);
-        assert!(!rec["samples"].as_array().unwrap().is_empty());
+        let samples = rec["samples"].as_array().unwrap();
+        assert!(!samples.is_empty());
+        assert!(
+            samples.iter().any(|s| s["ef_rtt_ms"].as_f64().is_some()),
+            "expected dual-track ef_rtt_ms in timeline samples"
+        );
+        assert!(rec["idle"]["attempted"].as_u64().unwrap_or(0) > 0);
+        assert!(rec["download"]["latency"]["p99_ms"].as_f64().is_some());
+        assert!(matches!(
+            rec["dscp"]["status"].as_str(),
+            Some("unavailable" | "bypassed_wan" | "tagged_no_qos" | "verified")
+        ));
+        assert!(matches!(
+            rec["scenarios"]["gaming"]["level"].as_str(),
+            Some("ok" | "warn" | "fail")
+        ));
+        assert!(matches!(
+            rec["scenarios"]["streaming_4k"]["level"].as_str(),
+            Some("ok" | "warn" | "fail")
+        ));
+
+        // Live endpoint also exposes scenarios and dscp cleanly.
+        let lv_done = module.read_action("live", &json!({})).unwrap();
+        assert!(lv_done["scenarios"]["gaming"]["level"].is_string());
+        assert!(lv_done["dscp"]["status"].is_string());
 
         // Note edit + restart persistence check.
         module
@@ -1569,9 +1658,10 @@ mod tests {
             panic!("expected Read response");
         };
         let presets = data["presets"].as_array().expect("presets array");
-        assert!(presets.len() >= 5);
-        // No preset should hardcode LAN 192.168.1.80; Cloudflare must carry explicit warning.
+        assert!(presets.len() >= 6);
+        // No preset should hardcode LAN 192.168.1.80; Cloudflare & cn_dual must carry explicit warning.
         let mut saw_cf_warn = false;
+        let mut saw_cn_dual = false;
         for p in presets {
             let s = p.to_string();
             assert!(!s.contains("192.168.1.80"), "preset must not hardcode LAN IP");
@@ -1581,8 +1671,40 @@ mod tests {
                     .map(|w| !w.is_empty())
                     .unwrap_or(false);
             }
+            if p["id"] == "cn_dual" {
+                saw_cn_dual = !p["download_url"].as_str().unwrap_or("").is_empty()
+                    && !p["upload_url"].as_str().unwrap_or("").is_empty();
+            }
         }
         assert!(saw_cf_warn, "cloudflare preset must include explicit warning");
+        assert!(saw_cn_dual, "cn_dual preset must configure both download and upload URLs");
+
+        // Config overrides & warmup/dscp validation.
+        let cfg_upd = module
+            .write_action(
+                "config_set",
+                &json!({
+                    "dscp_probe_enabled": false,
+                    "warmup_ms": 9999,
+                    "upload_url_override": "https://example.com/upload",
+                }),
+            )
+            .expect("config_set new fields");
+        assert_eq!(cfg_upd["config"]["dscp_probe_enabled"], false);
+        assert_eq!(cfg_upd["config"]["warmup_ms"], MAX_WARMUP_MS);
+        assert_eq!(
+            cfg_upd["config"]["upload_url_override"],
+            "https://example.com/upload"
+        );
+        assert!(
+            module
+                .write_action("config_set", &json!({ "upload_url_override": "ftp://bad" }))
+                .is_err(),
+            "non-http URL override must be rejected"
+        );
+
+        let ui = module.read_action("ui_schema", &json!({})).unwrap();
+        assert_eq!(ui["schema_version"], 1);
 
         // ACL enforcement: write action via Read must be rejected; read action via Write must be rejected.
         assert!(matches!(
@@ -1629,6 +1751,8 @@ mod tests {
                     note: String::new(),
                     triggered_by: "manual".to_string(),
                     samples: Vec::new(),
+                    dscp: crate::engine::DscpVerification::default(),
+                    scenarios: ScenarioScores::default(),
                 });
             }
             assert_eq!(st.history.len(), MAX_HISTORY);

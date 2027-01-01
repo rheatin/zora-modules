@@ -210,6 +210,29 @@ impl HttpTransport {
         }
         Ok(Self::Tls(Box::new(tls)))
     }
+
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Plain(s) => s.local_addr().ok(),
+            Self::Tls(s) => s.sock.local_addr().ok(),
+        }
+    }
+
+    pub fn peer_addr(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Plain(s) => s.peer_addr().ok(),
+            Self::Tls(s) => s.sock.peer_addr().ok(),
+        }
+    }
+
+    pub fn set_io_timeout(&self, io_timeout: Duration) {
+        let sock = match self {
+            Self::Plain(s) => s,
+            Self::Tls(s) => &s.sock,
+        };
+        let _ = sock.set_read_timeout(Some(io_timeout));
+        let _ = sock.set_write_timeout(Some(io_timeout));
+    }
 }
 
 impl Read for HttpTransport {
@@ -370,11 +393,44 @@ fn drain_small_body<R: BufRead>(reader: &mut R, head: &ResponseHead) -> Result<(
 pub struct ProbeClient {
     url: ParsedUrl,
     conn: Option<BufReader<HttpTransport>>,
+    local_addr: Option<SocketAddr>,
+    peer_addr: Option<SocketAddr>,
 }
 
 impl ProbeClient {
     pub fn new(url: ParsedUrl) -> Self {
-        Self { url, conn: None }
+        Self {
+            url,
+            conn: None,
+            local_addr: None,
+            peer_addr: None,
+        }
+    }
+
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        self.local_addr
+    }
+
+    pub fn peer_addr(&self) -> Option<SocketAddr> {
+        self.peer_addr
+    }
+
+    /// Establish the underlying TCP (+ TLS) transport up front if not already connected.
+    pub fn connect(&mut self, timeout: Duration) -> Result<(), String> {
+        if self.conn.is_some() {
+            return Ok(());
+        }
+        let t = HttpTransport::connect(&self.url, timeout, timeout)?;
+        self.local_addr = t.local_addr();
+        self.peer_addr = t.peer_addr();
+        self.conn = Some(BufReader::with_capacity(4096, t));
+        Ok(())
+    }
+
+    fn reset_conn(&mut self) {
+        self.conn = None;
+        self.local_addr = None;
+        self.peer_addr = None;
     }
 
     /// Perform one HTTP/1.1 keep-alive probe and return RTT in milliseconds.
@@ -382,9 +438,8 @@ impl ProbeClient {
         let mut last_err = String::new();
         for attempt in 0..2 {
             if self.conn.is_none() {
-                match HttpTransport::connect(&self.url, timeout, timeout) {
-                    Ok(t) => self.conn = Some(BufReader::with_capacity(4096, t)),
-                    Err(e) => return Err(e),
+                if let Err(e) = self.connect(timeout) {
+                    return Err(e);
                 }
             }
             let req = format!(
@@ -402,7 +457,7 @@ impl ProbeClient {
                 .and_then(|_| reader.get_mut().flush());
             if let Err(e) = write_res {
                 last_err = format!("probe write failed: {e}");
-                self.conn = None;
+                self.reset_conn();
                 if attempt == 0 {
                     continue;
                 }
@@ -413,7 +468,7 @@ impl ProbeClient {
                     let rtt_ms = t0.elapsed().as_secs_f64() * 1000.0;
                     let drain_ok = drain_small_body(reader, &head).is_ok();
                     if head.close || !drain_ok || head.status >= 500 {
-                        self.conn = None;
+                        self.reset_conn();
                     }
                     if head.status >= 500 {
                         return Err(format!("probe HTTP {}", head.status));
@@ -422,7 +477,7 @@ impl ProbeClient {
                 }
                 Err(e) => {
                     last_err = e;
-                    self.conn = None;
+                    self.reset_conn();
                     if attempt == 0 {
                         continue;
                     }
@@ -434,7 +489,149 @@ impl ProbeClient {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn stream_download_body(
+    reader: &mut BufReader<HttpTransport>,
+    head: &ResponseHead,
+    buf: &mut [u8],
+    deadline: Instant,
+    byte_cap: u64,
+    total_bytes: &Arc<AtomicU64>,
+    cancel: &Arc<AtomicBool>,
+    last_err: &mut Option<String>,
+) -> bool {
+    if head.chunked {
+        loop {
+            if cancel.load(Ordering::Acquire)
+                || Instant::now() >= deadline
+                || total_bytes.load(Ordering::Relaxed) >= byte_cap
+            {
+                return false;
+            }
+            let mut size_line = String::new();
+            match reader.read_line(&mut size_line) {
+                Ok(0) => return false,
+                Ok(_) => {}
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        || e.kind() == io::ErrorKind::TimedOut =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    *last_err = Some(format!("download chunk size error: {e}"));
+                    return false;
+                }
+            }
+            let hex = size_line.split(';').next().unwrap_or("").trim();
+            if hex.is_empty() {
+                continue;
+            }
+            let Ok(mut rem) = usize::from_str_radix(hex, 16) else {
+                *last_err = Some(format!("invalid download chunk size '{hex}'"));
+                return false;
+            };
+            if rem == 0 {
+                // Consume trailer lines until blank line so the keep-alive stream stays framed.
+                for _ in 0..16 {
+                    let mut trailer = String::new();
+                    match reader.read_line(&mut trailer) {
+                        Ok(0) => return false,
+                        Ok(_) if trailer == "\r\n" || trailer == "\n" => return !head.close,
+                        Ok(_) => {}
+                        Err(_) => return false,
+                    }
+                }
+                return false;
+            }
+            while rem > 0 {
+                if cancel.load(Ordering::Acquire)
+                    || Instant::now() >= deadline
+                    || total_bytes.load(Ordering::Relaxed) >= byte_cap
+                {
+                    return false;
+                }
+                let want = buf.len().min(rem);
+                match reader.read(&mut buf[..want]) {
+                    Ok(0) => return false,
+                    Ok(n) => {
+                        rem -= n;
+                        total_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                    Err(e)
+                        if e.kind() == io::ErrorKind::WouldBlock
+                            || e.kind() == io::ErrorKind::TimedOut =>
+                    {
+                        continue;
+                    }
+                    Err(e) => {
+                        *last_err = Some(format!("download chunk read error: {e}"));
+                        return false;
+                    }
+                }
+            }
+            let mut crlf = String::new();
+            if reader.read_line(&mut crlf).is_err() {
+                return false;
+            }
+        }
+    }
+
+    if let Some(mut rem) = head.content_length {
+        while rem > 0
+            && !cancel.load(Ordering::Acquire)
+            && Instant::now() < deadline
+            && total_bytes.load(Ordering::Relaxed) < byte_cap
+        {
+            let want = buf.len().min(rem as usize);
+            match reader.read(&mut buf[..want]) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    rem -= n as u64;
+                    total_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                }
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        || e.kind() == io::ErrorKind::TimedOut =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    *last_err = Some(format!("download read error: {e}"));
+                    return false;
+                }
+            }
+        }
+        return rem == 0 && !head.close;
+    }
+
+    // Unknown length: stream until EOF (connection cannot be safely reused).
+    while !cancel.load(Ordering::Acquire)
+        && Instant::now() < deadline
+        && total_bytes.load(Ordering::Relaxed) < byte_cap
+    {
+        match reader.read(buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                total_bytes.fetch_add(n as u64, Ordering::Relaxed);
+            }
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock
+                    || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(e) => {
+                *last_err = Some(format!("download read error: {e}"));
+                break;
+            }
+        }
+    }
+    false
+}
+
 /// Stream HTTP GET traffic on one worker until `deadline`, `byte_cap`, or `cancel`.
+/// Reuses keep-alive connections on the same host/port to avoid redundant TLS handshakes.
 pub fn run_download_worker(
     initial_url: &ParsedUrl,
     deadline: Instant,
@@ -446,6 +643,7 @@ pub fn run_download_worker(
     let mut active_url = initial_url.clone();
     let mut last_err: Option<String> = None;
     let mut had_success = false;
+    let mut reusable: Option<BufReader<HttpTransport>> = None;
 
     while !cancel.load(Ordering::Acquire)
         && Instant::now() < deadline
@@ -458,87 +656,105 @@ pub fn run_download_worker(
         let io_to = remaining.min(Duration::from_millis(1200));
         let conn_to = remaining.min(Duration::from_millis(2500));
 
-        // Resolve redirects cleanly before streaming body.
-        let mut redirect_hops = 0usize;
         let mut stream_head: Option<(BufReader<HttpTransport>, ResponseHead)> = None;
-        while redirect_hops <= MAX_REDIRECTS {
-            let mut transport = match HttpTransport::connect(&active_url, conn_to, io_to) {
-                Ok(t) => t,
-                Err(e) => {
-                    last_err = Some(e);
-                    break;
-                }
-            };
+
+        // Try reusing an existing keep-alive connection first to skip TLS handshake overhead.
+        if let Some(mut reader) = reusable.take() {
+            reader.get_ref().set_io_timeout(io_to);
             let req = format!(
-                "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+                "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n",
                 active_url.path,
                 active_url.host_header()
             );
-            if let Err(e) = transport.write_all(req.as_bytes()).and_then(|_| transport.flush()) {
-                last_err = Some(format!("download request failed: {e}"));
-                break;
-            }
-            let mut reader = BufReader::with_capacity(16384, transport);
-            match read_response_head(&mut reader) {
-                Ok(head)
-                    if matches!(head.status, 301 | 302 | 303 | 307 | 308)
-                        && head.location.is_some() =>
-                {
-                    let loc = head.location.as_deref().unwrap_or("");
-                    match active_url.resolve_redirect(loc) {
-                        Ok(next) => {
-                            active_url = next;
-                            redirect_hops += 1;
-                            continue;
-                        }
-                        Err(e) => {
-                            last_err = Some(e);
-                            break;
-                        }
+            let write_ok = reader
+                .get_mut()
+                .write_all(req.as_bytes())
+                .and_then(|_| reader.get_mut().flush())
+                .is_ok();
+            if write_ok {
+                if let Ok(head) = read_response_head(&mut reader) {
+                    if (200..300).contains(&head.status) {
+                        stream_head = Some((reader, head));
                     }
-                }
-                Ok(head) if (200..300).contains(&head.status) => {
-                    stream_head = Some((reader, head));
-                    break;
-                }
-                Ok(head) => {
-                    last_err = Some(format!("HTTP {}", head.status));
-                    break;
-                }
-                Err(e) => {
-                    last_err = Some(e);
-                    break;
                 }
             }
         }
 
-        let Some((mut reader, _head)) = stream_head else {
+        // Fresh connection + redirect resolution path when no keep-alive socket was reused.
+        if stream_head.is_none() {
+            let mut redirect_hops = 0usize;
+            while redirect_hops <= MAX_REDIRECTS {
+                let mut transport = match HttpTransport::connect(&active_url, conn_to, io_to) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        last_err = Some(e);
+                        break;
+                    }
+                };
+                let req = format!(
+                    "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n",
+                    active_url.path,
+                    active_url.host_header()
+                );
+                if let Err(e) = transport.write_all(req.as_bytes()).and_then(|_| transport.flush())
+                {
+                    last_err = Some(format!("download request failed: {e}"));
+                    break;
+                }
+                let mut reader = BufReader::with_capacity(16384, transport);
+                match read_response_head(&mut reader) {
+                    Ok(head)
+                        if matches!(head.status, 301 | 302 | 303 | 307 | 308)
+                            && head.location.is_some() =>
+                    {
+                        let loc = head.location.as_deref().unwrap_or("");
+                        match active_url.resolve_redirect(loc) {
+                            Ok(next) => {
+                                active_url = next;
+                                redirect_hops += 1;
+                                continue;
+                            }
+                            Err(e) => {
+                                last_err = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                    Ok(head) if (200..300).contains(&head.status) => {
+                        stream_head = Some((reader, head));
+                        break;
+                    }
+                    Ok(head) => {
+                        last_err = Some(format!("HTTP {}", head.status));
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                        break;
+                    }
+                }
+            }
+        }
+
+        let Some((mut reader, head)) = stream_head else {
             // Brief backoff before retry if deadline allows.
             std::thread::sleep(Duration::from_millis(120));
             continue;
         };
         had_success = true;
 
-        while !cancel.load(Ordering::Acquire)
-            && Instant::now() < deadline
-            && total_bytes.load(Ordering::Relaxed) < byte_cap
-        {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    total_bytes.fetch_add(n as u64, Ordering::Relaxed);
-                }
-                Err(e)
-                    if e.kind() == io::ErrorKind::WouldBlock
-                        || e.kind() == io::ErrorKind::TimedOut =>
-                {
-                    continue;
-                }
-                Err(e) => {
-                    last_err = Some(format!("download read error: {e}"));
-                    break;
-                }
-            }
+        let keep_alive_ok = stream_download_body(
+            &mut reader,
+            &head,
+            &mut buf,
+            deadline,
+            byte_cap,
+            total_bytes,
+            cancel,
+            &mut last_err,
+        );
+        if keep_alive_ok {
+            reusable = Some(reader);
         }
     }
 
@@ -661,5 +877,120 @@ pub fn run_upload_worker(
         Ok(())
     } else {
         Err(last_err.unwrap_or_else(|| "upload failed".to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn probe_client_exposes_addrs_and_download_reuses_keep_alive() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let dl_conns = Arc::new(AtomicUsize::new(0));
+        let dl_conns_bg = Arc::clone(&dl_conns);
+        let dl_reqs = Arc::new(AtomicUsize::new(0));
+        let dl_reqs_bg = Arc::clone(&dl_reqs);
+
+        let srv = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let s_stop = Arc::clone(&stop_bg);
+                        let c_cnt = Arc::clone(&dl_conns_bg);
+                        let r_cnt = Arc::clone(&dl_reqs_bg);
+                        thread::spawn(move || {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+                            let mut reader = BufReader::new(stream);
+                            let mut counted_dl = false;
+                            while !s_stop.load(Ordering::Acquire) {
+                                let mut req_line = String::new();
+                                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                                    break;
+                                }
+                                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                                loop {
+                                    let mut h = String::new();
+                                    if reader.read_line(&mut h).unwrap_or(0) == 0
+                                        || h == "\r\n"
+                                        || h == "\n"
+                                    {
+                                        break;
+                                    }
+                                }
+                                if path == "/probe" {
+                                    let resp = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n";
+                                    if reader.get_mut().write_all(resp).is_err() {
+                                        break;
+                                    }
+                                } else if path == "/dl" {
+                                    if !counted_dl {
+                                        c_cnt.fetch_add(1, Ordering::Relaxed);
+                                        counted_dl = true;
+                                    }
+                                    r_cnt.fetch_add(1, Ordering::Relaxed);
+                                    let body = [0x41u8; 32768];
+                                    let head = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                                        body.len()
+                                    );
+                                    if reader.get_mut().write_all(head.as_bytes()).is_err()
+                                        || reader.get_mut().write_all(&body).is_err()
+                                    {
+                                        break;
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let probe_url = ParsedUrl::parse(&format!("http://127.0.0.1:{port}/probe")).unwrap();
+        let mut pc = ProbeClient::new(probe_url);
+        assert!(pc.local_addr().is_none());
+        assert!(pc.peer_addr().is_none());
+        pc.connect(Duration::from_millis(500)).expect("connect");
+        let local1 = pc.local_addr().expect("local_addr");
+        let peer1 = pc.peer_addr().expect("peer_addr");
+        assert_eq!(peer1.port(), port);
+        assert!(local1.port() > 0);
+        let rtt = pc.measure_rtt_ms(Duration::from_millis(500)).expect("probe");
+        assert!(rtt >= 0.0);
+        assert_eq!(pc.local_addr(), Some(local1));
+
+        let dl_url = ParsedUrl::parse(&format!("http://127.0.0.1:{port}/dl")).unwrap();
+        let total = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let deadline = Instant::now() + Duration::from_millis(250);
+        run_download_worker(&dl_url, deadline, 512 * 1024, &total, &cancel).expect("dl");
+        assert!(total.load(Ordering::Relaxed) >= 65536);
+        assert!(dl_reqs.load(Ordering::Relaxed) >= 2);
+        assert_eq!(
+            dl_conns.load(Ordering::Relaxed),
+            1,
+            "download worker should reuse single keep-alive TCP connection"
+        );
+
+        stop.store(true, Ordering::Release);
+        let _ = srv.join();
     }
 }
