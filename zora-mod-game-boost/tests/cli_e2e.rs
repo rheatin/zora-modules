@@ -71,7 +71,7 @@ fn binary_manifest_flag_prints_valid_manifest() {
     let val: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("parse --manifest JSON");
     assert_eq!(val["id"], json!("zora.game.boost"));
-    assert_eq!(val["version"], json!("0.1.0"));
+    assert_eq!(val["version"], json!("0.1.1"));
     assert_eq!(val["kind"], json!("l2"));
     assert_eq!(val["scope"], json!("local"));
 }
@@ -125,7 +125,7 @@ fn binary_serves_private_uds_frames_enforces_acl_and_stops_cleanly() {
             ..
         } => {
             assert_eq!(id, "zora.game.boost");
-            assert_eq!(version, "0.1.0");
+            assert_eq!(version, "0.1.1");
             assert_eq!(kind.as_str(), "l2");
             assert!(read_actions.contains(&"live".to_string()));
             assert!(read_actions.contains(&"ui_schema".to_string()));
