@@ -16,6 +16,21 @@ function L(zh, en) { return zi18n.isEn() ? en : zh; }
 function asArray(v) { return Array.isArray(v) ? v : []; }
 function emptyBox(msg) { return '<div class="zora-empty">' + msg + '</div>'; }
 function connectingBox(msg) { return '<div class="zora-empty"><div class="spinning">' + esc(msg) + '</div></div>'; }
+function setStatusBadge(el, toneCls, text, extraCls) {
+	if (!el) return;
+	var cls = 'z-status' + (toneCls ? (' ' + toneCls) : '') + (extraCls ? (' ' + extraCls) : '');
+	if (el.className !== cls) el.className = cls;
+	var lbl = el.querySelector ? el.querySelector('.z-status-lbl') : null;
+	if (lbl && el.querySelector('.z-status-dot')) {
+		if (lbl.textContent !== text) lbl.textContent = text;
+	} else {
+		el.innerHTML = '<span class="z-status-dot" aria-hidden="true"></span><span class="z-status-lbl">' + esc(text) + '</span>';
+	}
+}
+function statusPillHtml(toneCls, text, extraCls) {
+	var cls = 'z-status' + (toneCls ? (' ' + toneCls) : '') + (extraCls ? (' ' + extraCls) : '');
+	return '<span class="' + cls + '"><span class="z-status-dot" aria-hidden="true"></span><span>' + esc(text) + '</span></span>';
+}
 function renderStaRowHtml(ov, s, en) {
 	var cli = lookupClient(ov, s.mac);
 	var ri = signalInfo(s);
@@ -40,9 +55,9 @@ function renderStaRowHtml(ov, s, en) {
 			'<div class="zora-ap-sta-top">' +
 				'<span class="zora-ap-sta-name' + (cli && cli.name ? '' : ' mono') + '">' + esc(titleTxt) + '</span>' +
 				(s.band ? ('<span class="zora-ap-band is-xs ' + bandCls(s.band) + '">' + esc(s.band) + '</span>') : '') +
-				(gen ? ('<span class="badge-pill is-xs">' + esc(gen) + '</span>') : '') +
-				(nssTxt ? ('<span class="badge-pill is-xs mono">' + esc(nssTxt) + '</span>') : '') +
-				(mloReal ? ('<span class="badge-pill is-xs is-accent mono" title="' + esc(String(s.mlo)) + '">MLO</span>') : '') +
+				(gen ? ('<span class="z-tag">' + esc(gen) + '</span>') : '') +
+				(nssTxt ? ('<span class="z-tag is-mono">' + esc(nssTxt) + '</span>') : '') +
+				(mloReal ? ('<span class="z-tag is-mono" title="' + esc(String(s.mlo)) + '">MLO</span>') : '') +
 			'</div>' +
 			'<div class="zora-ap-sta-sub mono tabular">' + esc(metaParts.join(' · ') || (s.iface || '—')) + '</div>' +
 		'</div>' +
@@ -694,18 +709,18 @@ return baseclass.extend({
 			});
 		}
 		if (!d) {
-			if (pill) { pill.className = 'badge-pill mono tabular'; pill.textContent = en ? 'Connecting…' : '连接中…'; }
+			setStatusBadge(pill, 'is-muted', en ? 'Connecting…' : '连接中…', 'mono tabular');
 			box.innerHTML = connectingBox(en ? 'Connecting to APs…' : '正在连接 AP…');
 			return;
 		}
 		if (!d.available) {
-			if (pill) { pill.className = 'badge-pill'; pill.textContent = en ? 'Offline' : '未启用'; }
+			setStatusBadge(pill, 'is-muted', en ? 'Offline' : '未启用');
 			box.innerHTML = host.renderInactiveCard(WIDGET_ID, en ? 'AP SSH Module Inactive' : 'AP 模块未运行', en ? 'Enable zora.ap.ssh in Settings → Modules' : '请在「设置 → 模块」中启用 zora.ap.ssh');
 			host.bindHideButtons(box);
 			return;
 		}
 		if (d.connecting) {
-			if (pill) { pill.className = 'badge-pill is-warn mono tabular'; pill.textContent = en ? 'Connecting…' : '连接中…'; }
+			setStatusBadge(pill, 'is-warn', en ? 'Connecting…' : '连接中…', 'mono tabular');
 			box.innerHTML = connectingBox(en ? 'Connecting to APs via SSH…' : '正在通过 SSH 连接 AP…');
 			return;
 		}
@@ -717,15 +732,14 @@ return baseclass.extend({
 			if (isFinite(t) && t > maxTemp) maxTemp = t;
 		});
 		if (pill) {
-			var pillCls = onlineCnt === 0 ? '' : (maxTemp >= 80 ? 'is-danger' : (maxTemp >= 65 || onlineCnt < aps.length ? 'is-warn' : 'is-ok'));
-			pill.className = 'badge-pill mono tabular' + (pillCls ? ' ' + pillCls : '');
+			var pillCls = onlineCnt === 0 ? 'is-muted' : (maxTemp >= 80 ? 'is-danger' : (maxTemp >= 65 || onlineCnt < aps.length ? 'is-warn' : 'is-ok'));
 			var bits = [];
 			if (onlineCnt === 0) bits.push(en ? 'Offline' : '离线');
 			else if (aps.length === 1) bits.push(en ? 'Online' : '在线');
 			else bits.push(onlineCnt + '/' + aps.length + (en ? ' online' : ' 在线'));
 			if (maxTemp >= 65) bits.push(Math.round(maxTemp) + '°C');
 			if (d.fixtureMode) bits.push(en ? 'Demo' : '演示');
-			pill.textContent = bits.join(' · ');
+			setStatusBadge(pill, pillCls, bits.join(' · '), 'mono tabular');
 		}
 		if (!aps.length) {
 			box.innerHTML = emptyBox(en ? 'No AP configured yet. Click gear to add one.' : '暂未配置 AP，请点击右上角齿轮添加。');
@@ -878,8 +892,8 @@ return baseclass.extend({
 					'<div class="zora-ap-radio-top">' +
 						'<span class="zora-ap-band ' + bc + '">' + esc(r.band || r.iface || 'Wi-Fi') + '</span>' +
 						'<span class="zora-ap-ssid" title="' + esc(r.ssid || '') + '">' + esc(r.ssid || r.iface || '—') + '</span>' +
-						(meshOn ? '<span class="badge-pill is-xs is-ok">Mesh</span>' : '') +
-						(hasRealMld(r.mld_addr) ? ('<span class="badge-pill is-xs" title="MLD ' + esc(r.mld_addr) + '">MLD</span>') : '') +
+						(meshOn ? statusPillHtml('is-ok', 'Mesh', 'is-xs') : '') +
+						(hasRealMld(r.mld_addr) ? ('<span class="z-tag is-mono" title="MLD ' + esc(r.mld_addr) + '">MLD</span>') : '') +
 					'</div>' +
 					'<div class="zora-ap-radio-bot mono tabular">' +
 						'<span>' + esc(spec || '—') + '</span>' +
@@ -914,16 +928,16 @@ return baseclass.extend({
 					'</div>' +
 					'<div class="zora-ap-head-right">' +
 						demoHint +
-						(hasMeshBackhaul ? '<span class="badge-pill is-xs">Mesh</span>' : '') +
-						'<span class="badge-pill is-xs ' + (online ? 'is-ok' : 'is-warn') + '">' + esc(online ? (en ? 'Online' : '在线') : (h.status || '—')) + '</span>' +
+						(hasMeshBackhaul ? '<span class="z-tag">Mesh</span>' : '') +
+						statusPillHtml(online ? 'is-ok' : 'is-warn', online ? (en ? 'Online' : '在线') : (h.status || '—'), 'is-xs') +
 					'</div>' +
 				'</div>' +
 				kpiHtml + radiosHtml +
 				'<div class="zora-ap-stas">' +
 					'<div class="zora-ap-stas-head">' +
 						'<span class="zora-ap-section-lbl">' + esc(en ? 'Wi-Fi Stations' : '无线终端') + ' <span class="mono tabular zora-muted-note">(' + (isExpanded ? filteredStas.length : allStas.length) + ')</span>' +
-							(weakCnt > 0 ? (' <button type="button" class="badge-pill is-xs is-danger zora-ap-weak-pill" data-ap-jump-weak="' + esc(ap.id) + '">' + esc(en ? (weakCnt + ' weak') : ('弱信号 ' + weakCnt)) + '</button>') : '') +
-							(mloCnt > 0 ? (' <span class="badge-pill is-xs is-accent mono">MLO ' + mloCnt + '</span>') : '') +
+							(weakCnt > 0 ? (' <button type="button" class="z-status is-xs is-danger" data-ap-jump-weak="' + esc(ap.id) + '"><span class="z-status-dot" aria-hidden="true"></span><span>' + esc(en ? (weakCnt + ' weak') : ('弱信号 ' + weakCnt)) + '</span></button>') : '') +
+							(mloCnt > 0 ? (' <span class="z-tag is-mono">MLO ' + mloCnt + '</span>') : '') +
 						'</span>' +
 						'<div class="zora-ap-stas-actions">' +
 							filterTabsHtml +
@@ -972,18 +986,18 @@ return baseclass.extend({
 		var d = dataInput || {};
 		var aps = asArray(d.aps), fixture = !!d.fixture_mode;
 		var modeBadge = fixture
-			? '<span class="badge-pill is-warn">' + esc(L('演示数据', 'Fixture Mode')) + '</span>'
-			: '<span class="badge-pill is-ok">' + esc(L('实时 SSH', 'Live SSH')) + '</span>';
+			? statusPillHtml('is-warn', L('演示数据', 'Fixture Mode'))
+			: statusPillHtml('is-ok', L('实时 SSH', 'Live SSH'));
 		var rowsHtml = aps.length ? aps.map(function(ap) {
 			var id = String(ap.id || ''), name = String(ap.name || id), host = String(ap.host || '');
 			var port = ap.port != null ? String(ap.port) : '22', user = String(ap.user || 'root'), driver = String(ap.driver || 'auto');
 			return '<div class="zora-compact-row">' +
 				'<div class="zora-compact-main">' +
 					'<strong style="font-size:13px;">' + esc(name) + '</strong>' +
-					'<span class="badge-pill mono">' + esc(id) + '</span>' +
-					'<span class="badge-pill mono">' + esc(driver) + '</span>' +
-					(ap.key_configured ? ('<span class="badge-pill is-ok">' + esc(L('已配私钥', 'Key Set')) + '</span>') : '') +
-					(ap.allow_legacy_ssh_rsa ? '<span class="badge-pill mono">ssh-rsa</span>' : '') +
+					'<span class="z-tag is-mono">' + esc(id) + '</span>' +
+					'<span class="z-tag is-mono">' + esc(driver) + '</span>' +
+					(ap.key_configured ? statusPillHtml('is-ok', L('已配私钥', 'Key Set')) : '') +
+					(ap.allow_legacy_ssh_rsa ? '<span class="z-tag is-mono">ssh-rsa</span>' : '') +
 					'<span class="zora-muted-note mono" style="font-size:11.5px;">' + esc(user + '@' + host + ':' + port) + '</span>' +
 				'</div>' +
 				'<div class="zora-btn-row">' +
@@ -998,7 +1012,7 @@ return baseclass.extend({
 					'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
 						'<h2 class="card-title">' + esc(L('无线 AP (SSH)', 'AP SSH')) + '</h2>' +
 						modeBadge +
-						'<span class="badge-pill mono">' + esc(aps.length + ' AP' + (aps.length === 1 ? '' : 's')) + '</span>' +
+						'<span class="z-tag is-mono">' + esc(aps.length + ' AP' + (aps.length === 1 ? '' : 's')) + '</span>' +
 					'</div>' +
 					'<p class="zora-card-desc">' + esc(L('配置 AP 只读 SSH 采集目标；运行状态请在首页 Bento「无线」卡片查看。', 'Configure read-only SSH targets; view live telemetry in the Overview APs Bento card.')) + '</p>' +
 				'</div>' +
