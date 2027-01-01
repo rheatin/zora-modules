@@ -518,9 +518,9 @@ function renderSessionsInnerHtml(items) {
 		var peakTx = fmtNum(s.peak_tx_pps, 0), peakRx = fmtNum(s.peak_rx_pps, 0);
 		var totalBytes = (Number(s.tx_bytes) || 0) + (Number(s.rx_bytes) || 0);
 		var siblings = Number(s.sibling_count || 0);
-		return '<div class="zora-compact-row" style="align-items:flex-start;">' +
-			'<div class="zora-compact-main" style="display:flex;flex-direction:column;gap:4px;min-width:0;flex:1;">' +
-				'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">' +
+		return '<div class="zora-compact-row" style="align-items:flex-start;flex-wrap:wrap;">' +
+			'<div class="zora-compact-main" style="display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 100%;width:100%;">' +
+				'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;max-width:100%;">' +
 					'<span class="mono tabular" style="font-size:var(--fs-sm);font-weight:600;">' + esc(when) + '</span>' +
 					'<span class="micro-pill mono tabular">' + esc(dur) + '</span>' +
 					renderTagBadgesHtml(s.label, s.app_name, s.dst_subnet) +
@@ -528,7 +528,7 @@ function renderSessionsInnerHtml(items) {
 					(s.ef_tagged ? '<span class="badge-pill is-xs is-ok mono">EF</span>' : '') +
 					(siblings > 0 ? ('<span class="badge-pill is-xs is-accent mono">+' + esc(String(siblings)) + '</span>') : '') +
 				'</div>' +
-				'<div class="zora-muted-note mono tabular" style="font-size:var(--fs-xs);display:flex;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere;">' +
+				'<div class="zora-muted-note mono tabular" style="font-size:var(--fs-xs);display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere;">' +
 					'<span style="overflow-wrap:anywhere;">' + esc(srcIp + ' → ' + dstIp + ':' + dport) + '</span>' +
 					'<span>' + esc(L('峰值 ', 'Peak ') + peakTx + '/' + peakRx + ' pps') + '</span>' +
 					'<span>' + esc(fmtMb(totalBytes)) + '</span>' +
@@ -568,96 +568,6 @@ function readModuleAction(action) {
 	});
 }
 
-function normalizeSnapshot(liveRes, statusRes, learnedRes) {
-	var lv = unwrapRead(liveRes);
-	var st = unwrapRead(statusRes);
-	var lr = unwrapRead(learnedRes);
-	if (!lv && !st) {
-		var err = responseError(liveRes, '') || responseError(statusRes, '') || responseError(learnedRes, '');
-		return { available: false, error: err };
-	}
-	var live = asObject(lv);
-	var status = asObject(st);
-	var learnedItems = asArray(lr && lr.items);
-	var activeFlows = asArray(live.active_flows);
-	var recentSessions = asArray(live.recent_sessions);
-	var enabled = typeof live.enabled === 'boolean' ? live.enabled : (typeof status.enabled === 'boolean' ? status.enabled : true);
-	var autoTagEf = typeof live.auto_tag_ef === 'boolean' ? live.auto_tag_ef : (typeof status.auto_tag_ef === 'boolean' ? status.auto_tag_ef : true);
-	var wanIface = String(live.wan_iface || status.wan_iface || 'auto').trim() || 'auto';
-	var nftStatus = String(live.nft_status || status.nft_status || '').trim().toLowerCase();
-	var efPackets = Number(live.ef_packets != null ? live.ef_packets : (status.ef_packets || 0));
-	var efBytes = Number(live.ef_bytes != null ? live.ef_bytes : (status.ef_bytes || 0));
-	var learnedCount = (status.learned_count != null && isFinite(Number(status.learned_count)))
-		? Number(status.learned_count)
-		: learnedItems.length;
-	var sessionCount = (status.session_count != null && isFinite(Number(status.session_count)))
-		? Number(status.session_count)
-		: recentSessions.length;
-	var qosConsumer = normalizeQosConsumer(live.qos_consumer || status.qos_consumer);
-	return {
-		available: true,
-		enabled: enabled,
-		auto_tag_ef: autoTagEf,
-		wan_iface: wanIface,
-		nft_status: nftStatus,
-		qos_consumer: qosConsumer,
-		ef_packets: isFinite(efPackets) && efPackets > 0 ? efPackets : 0,
-		ef_bytes: isFinite(efBytes) && efBytes > 0 ? efBytes : 0,
-		active_flows: activeFlows,
-		recent_sessions: recentSessions,
-		learned: learnedItems,
-		learned_count: learnedCount,
-		session_count: sessionCount,
-		active_count: activeFlows.length || (Number(status.active_count) || 0),
-		ts: Number(live.ts || 0) || Math.floor(Date.now() / 1000)
-	};
-}
-
-function lookupClientName(ov, ipRaw) {
-	var ip = String(ipRaw || '').trim();
-	if (!ip || !ov) return '';
-	var inv = asArray(ov.devInv);
-	for (var i = 0; i < inv.length; i++) {
-		if (inv[i] && String(inv[i].ip || '').trim() === ip) {
-			return String(inv[i].alias || inv[i].host || inv[i].vendor || '').trim();
-		}
-	}
-	var devs = (ov.trafficClients && Array.isArray(ov.trafficClients.devices)) ? ov.trafficClients.devices : [];
-	for (var j = 0; j < devs.length; j++) {
-		if (devs[j] && String(devs[j].ip || '').trim() === ip) {
-			return String(devs[j].alias || devs[j].name || devs[j].host || '').trim();
-		}
-	}
-	return '';
-}
-
-function cardPillMeta(d) {
-	var activeCnt = asArray(d.active_flows).length;
-	if (!d.enabled) {
-		return { cls: 'is-muted', text: L('已停用', 'Paused') };
-	}
-	if (!d.auto_tag_ef || d.nft_status === 'disabled' || d.nft_status === 'off' || d.nft_status === 'inactive') {
-		if (activeCnt > 0) {
-			return { cls: 'is-ok mono tabular', text: L('对局中 · ' + activeCnt + ' 流', 'In Match · ' + activeCnt) };
-		}
-		return { cls: 'is-muted', text: L('仅监测', 'Monitor Only') };
-	}
-	if (d.nft_status === 'unavailable' || d.nft_status === 'error' || d.nft_status === 'failed' || d.nft_status === 'no_nft' || d.nft_status === 'no_wan') {
-		return { cls: 'is-warn', text: L('未启用', 'Disabled') };
-	}
-	var qc = normalizeQosConsumer(d.qos_consumer);
-	if (!qc.active) {
-		return { cls: 'is-warn', text: L('仅打标', 'Tagging Only') };
-	}
-	if (activeCnt > 0) {
-		return { cls: 'is-ok mono tabular', text: L('对局中 · ' + activeCnt + ' 流', 'In Match · ' + activeCnt) };
-	}
-	if (d.nft_status === 'active') {
-		return { cls: 'is-ok', text: L('守护中', 'Ready') };
-	}
-	return { cls: 'is-muted', text: L('待命中', 'Standby') };
-}
-
 function setCardPill(pill, toneCls, text) {
 	if (!pill) return;
 	var lbl = pill.querySelector ? pill.querySelector('.z-status-lbl') : null;
@@ -674,120 +584,6 @@ function setCardPill(pill, toneCls, text) {
 	pill.textContent = text;
 }
 
-function renderCardQosKvHtml(d) {
-	var qm = qosConsumerMeta(d.qos_consumer);
-	var rowStyle = 'display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:var(--fs-xs);line-height:1.35;min-width:0;';
-	var keyStyle = 'color:var(--ink-muted);flex-shrink:0;white-space:nowrap;';
-	var valCol = qm.active ? 'var(--ok)' : 'var(--warn)';
-	return '<div style="display:flex;flex-direction:column;gap:4px;padding:7px 9px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;">' +
-		'<div style="' + rowStyle + '">' +
-			'<span style="' + keyStyle + '">' + esc(L('QoS 消费端', 'QoS Consumer')) + '</span>' +
-			'<span style="color:' + valCol + ';font-weight:500;text-align:right;overflow-wrap:anywhere;min-width:0;">' + esc(qm.text) + '</span>' +
-		'</div>' +
-	'</div>';
-}
-
-function renderCardFlowsHtml(flows, ov) {
-	var list = asArray(flows);
-	if (!list.length) return '';
-	var canInspect = !!(ov && typeof ov.openInspector === 'function');
-	return '<div style="display:flex;flex-direction:column;gap:6px;min-width:0;">' + list.map(function(f) {
-		var srcIp = String(f.src_ip || '—');
-		var dstIp = String(f.dst_ip || '—');
-		var dport = f.dport != null ? String(f.dport) : '—';
-		var txPps = fmtNum(f.tx_pps, 1), rxPps = fmtNum(f.rx_pps, 1);
-		var txAvg = fmtNum(f.tx_avg, 0), rxAvg = fmtNum(f.rx_avg, 0);
-		var dur = fmtDuration(f.duration_s);
-		var cliName = srcIp !== '—' ? lookupClientName(ov, srcIp) : '';
-		var srcTip = cliName ? (cliName + ' · ' + L('点击查看设备', 'Inspect device')) : L('点击查看设备', 'Inspect device');
-		var srcHtml = (canInspect && srcIp !== '—')
-			? ('<button type="button" class="mono tabular" data-gb-open-ip="' + esc(srcIp) + '" title="' + esc(srcTip) + '" style="appearance:none;background:none;border:0;padding:0;margin:0;font:inherit;font-weight:600;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:2px;">' + esc(srcIp) + '</button>')
-			: ('<strong class="mono tabular" style="font-weight:600;color:var(--ink-primary);">' + esc(srcIp) + '</strong>');
-		return '<div style="display:flex;flex-direction:column;gap:4px;padding:7px 10px;border-radius:11px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;">' +
-			'<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;font-size:var(--fs-sm);line-height:1.3;">' +
-				'<span class="mono tabular" style="min-width:0;overflow-wrap:anywhere;">' + srcHtml + '<span style="color:var(--ink-muted);"> → </span><strong style="font-weight:600;color:var(--ink-primary);">' + esc(dstIp + ':' + dport) + '</strong></span>' +
-				renderTagBadgesHtml(f.label, f.app_name, f.dst_subnet) +
-				renderGeoBadgeHtml(f.geo_cc, f.geo) +
-				(f.ef_tagged ? '<span class="badge-pill is-xs is-ok mono">EF</span>' : '') +
-				(f.fast_path ? ('<span class="badge-pill is-xs is-ok">' + esc(L('秒命中', 'Fast-Path')) + '</span>') : '') +
-				(f.is_sibling ? ('<span class="badge-pill is-xs is-accent">' + esc(L('备用', 'Sibling')) + '</span>') : '') +
-			'</div>' +
-			'<div class="zora-muted-note mono tabular" style="font-size:var(--fs-xs);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-				'<span>' + esc('TX/RX ' + txPps + '/' + rxPps + ' pps') + '</span>' +
-				'<span>' + esc('Avg ' + txAvg + '/' + rxAvg + ' B') + '</span>' +
-				'<span>' + esc(dur) + '</span>' +
-			'</div>' +
-		'</div>';
-	}).join('') + '</div>';
-}
-
-function renderCardKpisHtml(d) {
-	var cellStyle = 'display:flex;flex-direction:column;gap:2px;padding:6px 8px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;';
-	var lblStyle = 'font-size:var(--fs-xs);font-weight:500;color:var(--ink-muted);line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-	var valStyle = 'font-size:var(--fs-title);font-weight:700;color:var(--ink-primary);line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-	var subStyle = 'font-size:var(--fs-xs);color:var(--ink-muted);line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-	return '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0;">' +
-		'<div style="' + cellStyle + '" title="' + esc(L('累计 EF 命中包数与流量', 'Cumulative EF tagged packets & bytes')) + '">' +
-			'<span style="' + lblStyle + '">' + esc(L('EF 命中', 'EF Hits')) + '</span>' +
-			'<strong class="mono tabular" style="' + valStyle + (d.ef_packets > 0 ? 'color:var(--ok);' : '') + '">' + esc(fmtCount(d.ef_packets)) + '</strong>' +
-			'<span class="mono tabular" style="' + subStyle + '">' + esc(fmtBytes(d.ef_bytes)) + '</span>' +
-		'</div>' +
-		'<div style="' + cellStyle + '">' +
-			'<span style="' + lblStyle + '">' + esc(L('已学习', 'Learned')) + '</span>' +
-			'<strong class="mono tabular" style="' + valStyle + '">' + esc(fmtCount(d.learned_count)) + '</strong>' +
-			'<span style="' + subStyle + '">' + esc(L('网段', 'subnets')) + '</span>' +
-		'</div>' +
-		'<div style="' + cellStyle + '">' +
-			'<span style="' + lblStyle + '">' + esc(L('近期对局', 'Matches')) + '</span>' +
-			'<strong class="mono tabular" style="' + valStyle + '">' + esc(fmtCount(d.session_count)) + '</strong>' +
-			'<span style="' + subStyle + '">' + esc(L('局', 'sessions')) + '</span>' +
-		'</div>' +
-	'</div>';
-}
-
-function renderCardRecentHtml(d) {
-	var activeCnt = asArray(d.active_flows).length;
-	var limit = activeCnt > 0 ? 2 : 3;
-	var list = asArray(d.recent_sessions).slice(0, limit);
-	if (!list.length) {
-		if (activeCnt > 0) return '';
-		var hint = !d.enabled
-			? L('游戏加速已停用 · 可在设置中开启', 'Game Boost paused · Enable in Settings')
-			: L('等待手游直连对局流… · 出口 ' + d.wan_iface, 'Waiting for direct mobile game flows… · WAN ' + d.wan_iface);
-		return '<div class="zora-muted-note mono" style="font-size:var(--fs-xs);padding:8px 10px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);text-align:center;overflow-wrap:anywhere;">' + esc(hint) + '</div>';
-	}
-	return '<div style="display:flex;flex-direction:column;gap:5px;min-width:0;">' + list.map(function(s) {
-		var dstIp = String(s.dst_ip || '—');
-		var dport = s.dport != null ? String(s.dport) : '—';
-		var lbl = String(s.label || '').trim();
-		var app = String(s.app_name || '').trim();
-		var titleTxt = lbl || (dstIp + ':' + dport);
-		var appTip = L('Zora AppID 自动识别', 'Auto-identified by Zora AppID');
-		var primaryHtml = (lbl && app && lbl === app)
-			? renderAppTagHtml(app, appTip)
-			: ('<span style="font-size:var(--fs-sm);font-weight:500;color:var(--ink-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;">' + esc(titleTxt) + '</span>' +
-				(app ? renderAppTagHtml(app, appTip) : ''));
-		var dur = fmtDuration(s.duration_s);
-		var peakTx = Number(s.peak_tx_pps) || 0;
-		var peakRx = Number(s.peak_rx_pps) || 0;
-		var peakPps = fmtNum(Math.max(peakTx, peakRx), 0);
-		var totalBytes = (Number(s.tx_bytes) || 0) + (Number(s.rx_bytes) || 0);
-		var geoTip = String(s.geo || '').trim();
-		var fullTip = String(s.src_ip || '—') + ' → ' + dstIp + ':' + dport +
-			(app ? (' [' + app + ']') : '') +
-			(geoTip ? (' (' + (s.geo_cc ? (String(s.geo_cc).trim() + ' · ') : '') + geoTip + ')') : '') +
-			' · ' + L('峰值 ', 'Peak ') + fmtNum(peakTx, 0) + '/' + fmtNum(peakRx, 0) + ' pps';
-		return '<div title="' + esc(fullTip) + '" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;border-radius:9px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;">' +
-			'<div style="display:flex;align-items:center;gap:5px;min-width:0;flex:1;">' +
-				primaryHtml +
-				renderGeoBadgeHtml(s.geo_cc, s.geo) +
-				(s.ef_tagged ? '<span class="badge-pill is-xs is-ok mono">EF</span>' : '') +
-			'</div>' +
-			'<span class="zora-muted-note mono tabular" style="font-size:var(--fs-xs);white-space:nowrap;flex-shrink:0;">' + esc(dur + ' · ' + peakPps + 'pps · ' + fmtMb(totalBytes)) + '</span>' +
-		'</div>';
-	}).join('') + '</div>';
-}
-
 return baseclass.extend({
 	id: MODULE_ID,
 	widgetId: WIDGET_ID,
@@ -799,7 +595,9 @@ return baseclass.extend({
 		if (!host.data) host.data = {};
 		if (host._gbPromise) return host._gbPromise;
 		if (typeof zrpc.callModuleRead !== 'function') {
-			host.data.game_boost = { available: false, error: L('模块读取 RPC 不可用', 'module_read RPC unavailable') };
+			if (!host.data.game_boost_schema) {
+				host.data.game_boost_error = L('模块读取 RPC 不可用', 'module_read RPC unavailable');
+			}
 			self.renderCard(host);
 			return Promise.resolve(false);
 		}
@@ -807,21 +605,24 @@ return baseclass.extend({
 			btn.disabled = true;
 			if (btn.classList) btn.classList.add('is-spinning');
 		}
-		if (!host.data.game_boost) self.renderCard(host);
-		host._gbPromise = Promise.all([
-			readModuleAction('live'),
-			readModuleAction('status'),
-			readModuleAction('learned_list')
-		]).then(function(arr) {
-			var snap = normalizeSnapshot(arr[0], arr[1], arr[2]);
-			host.data.game_boost = snap;
+		if (!host.data.game_boost_schema) {
+			host.data.game_boost_error = '';
 			self.renderCard(host);
-			return !!snap.available;
+		}
+		host._gbPromise = readModuleAction('ui_schema').then(function(res) {
+			var schema = (res && res.data && typeof res.data === 'object' && !Array.isArray(res.data)) ? res.data : res;
+			var valid = !!(res && res.success !== false && res.ok !== false && schema && schema.ok !== false && Number(schema.schema_version) === 1 && schema.card && typeof schema.card === 'object');
+			if (!valid) {
+				throw new Error(responseError(res, L('模块暂不可用', 'Module temporarily unavailable')));
+			}
+			host.data.game_boost_schema = schema;
+			host.data.game_boost_error = '';
+			self.renderCard(host);
+			return true;
 		}).catch(function(err) {
-			host.data.game_boost = {
-				available: false,
-				error: (err && err.message) ? err.message : String(err || L('读取失败', 'Read failed'))
-			};
+			if (!host.data.game_boost_schema) {
+				host.data.game_boost_error = (err && err.message) ? err.message : String(err || L('读取失败', 'Read failed'));
+			}
 			self.renderCard(host);
 			return false;
 		}).finally(function() {
@@ -837,49 +638,36 @@ return baseclass.extend({
 		var box = byId('zora-ext-' + WIDGET_ID + '-body') || byId('zora-gb-body');
 		var pill = byId('zora-ext-' + WIDGET_ID + '-pill') || byId('zora-gb-pill');
 		if (!box) return;
-		var d = host && host.data ? host.data.game_boost : null;
-		if (!d) {
-			setCardPill(pill, 'is-muted mono tabular', L('连接中…', 'Connecting…'));
+		var schema = host && host.data ? host.data.game_boost_schema : null;
+		var err = host && host.data ? String(host.data.game_boost_error || '').trim() : '';
+		if (!schema) {
+			if (err) {
+				setCardPill(pill, 'is-warn', L('离线', 'Offline'));
+				box.innerHTML = '<div class="zora-empty">' + esc(err || L('模块暂不可用', 'Module temporarily unavailable')) + '</div>';
+				return;
+			}
+			setCardPill(pill, 'is-muted', L('连接中…', 'Connecting…'));
 			box.innerHTML = '<div class="zora-empty"><div class="spinning">' + esc(L('正在连接游戏加速…', 'Connecting to Game Boost…')) + '</div></div>';
 			return;
 		}
-		if (!d.available) {
-			setCardPill(pill, 'is-muted', L('未启用', 'Disabled'));
-			var reason = d.error
-				? (L('模块通信异常：', 'Module error: ') + d.error)
-				: L('请在「设置 → 模块」中启用 zora.game.boost', 'Enable zora.game.boost in Settings → Modules');
-			if (host && typeof host.renderInactiveCard === 'function') {
-				box.innerHTML = host.renderInactiveCard(WIDGET_ID, L('游戏加速未运行', 'Game Boost Inactive'), reason);
-				if (typeof host.bindHideButtons === 'function') host.bindHideButtons(box);
-			} else {
-				box.innerHTML = '<div class="zora-empty">' + esc(reason) + '</div>';
-			}
+		if (host && typeof host.renderSduiWidget === 'function') {
+			host.renderSduiWidget(WIDGET_ID, schema);
 			return;
 		}
-
-		var pm = cardPillMeta(d);
-		setCardPill(pill, pm.cls, pm.text);
-
-		if (!box._zoraGbBound) {
-			box._zoraGbBound = true;
-			box.addEventListener('click', function(ev) {
-				var t = ev && ev.target;
-				if (!t || !t.closest) return;
-				var ipEl = t.closest('[data-gb-open-ip]');
-				if (ipEl && host && host.ov && typeof host.ov.openInspector === 'function') {
-					var ip = ipEl.getAttribute('data-gb-open-ip') || '';
-					if (ip) host.ov.openInspector(ip, '', false);
+		var Lref = (typeof window !== 'undefined' && window.L)
+			? window.L
+			: ((typeof globalThis !== 'undefined' && globalThis.L) ? globalThis.L : null);
+		if (Lref && typeof Lref.require === 'function') {
+			Promise.resolve(Lref.require('zora.module_sdui')).then(function(sdui) {
+				if (sdui && typeof sdui.renderCard === 'function') {
+					sdui.renderCard(schema, box, pill, {
+						openInspector: function(ip, mac, focusLim) {
+							if (ov && typeof ov.openInspector === 'function') ov.openInspector(ip, mac, focusLim);
+						}
+					});
 				}
-			});
+			}).catch(function() {});
 		}
-
-		box.innerHTML =
-			'<div style="display:flex;flex-direction:column;gap:8px;width:100%;min-width:0;">' +
-				renderCardFlowsHtml(d.active_flows, ov) +
-				renderCardKpisHtml(d) +
-				renderCardRecentHtml(d) +
-				renderCardQosKvHtml(d) +
-			'</div>';
 	},
 
 	_stopPoll: function(ctrl) {
