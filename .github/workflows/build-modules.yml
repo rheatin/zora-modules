@@ -27,7 +27,7 @@ jobs:
     name: Test & Clippy (All Modules)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Verify LF line endings
         run: |
@@ -96,7 +96,7 @@ jobs:
             linker: aarch64-linux-gcc
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install toolchain deps
         run: |
@@ -109,7 +109,7 @@ jobs:
 
       - name: Cache Bootlin aarch64-musl toolchain
         if: matrix.arch == 'aarch64'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /opt/aarch64-musl
           key: bootlin-aarch64-musl-stable-2025.08-1-v2
@@ -181,7 +181,7 @@ jobs:
           done
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: zora-modules-${{ matrix.arch }}-musl
           path: |
@@ -200,16 +200,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download x86_64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: zora-modules-x86_64-musl
           path: dist
 
       - name: Download aarch64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: zora-modules-aarch64-musl
           path: dist
@@ -243,7 +243,7 @@ jobs:
           cat dist/index.json
 
       - name: Upload catalog bundle artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: zora-modules-catalog
           path: |
@@ -259,7 +259,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
