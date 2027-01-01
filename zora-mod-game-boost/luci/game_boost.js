@@ -634,28 +634,44 @@ function lookupClientName(ov, ipRaw) {
 function cardPillMeta(d) {
 	var activeCnt = asArray(d.active_flows).length;
 	if (!d.enabled) {
-		return { cls: 'badge-pill', text: L('已停用', 'Paused') };
+		return { cls: 'is-muted', text: L('已停用', 'Paused') };
 	}
 	if (!d.auto_tag_ef || d.nft_status === 'disabled' || d.nft_status === 'off' || d.nft_status === 'inactive') {
 		if (activeCnt > 0) {
-			return { cls: 'badge-pill is-ok mono tabular', text: L('对局中 · ' + activeCnt + ' 流', 'In Match · ' + activeCnt) };
+			return { cls: 'is-ok mono tabular', text: L('对局中 · ' + activeCnt + ' 流', 'In Match · ' + activeCnt) };
 		}
-		return { cls: 'badge-pill', text: L('仅监测', 'Monitor Only') };
+		return { cls: 'is-muted', text: L('仅监测', 'Monitor Only') };
 	}
 	if (d.nft_status === 'unavailable' || d.nft_status === 'error' || d.nft_status === 'failed' || d.nft_status === 'no_nft' || d.nft_status === 'no_wan') {
-		return { cls: 'badge-pill is-warn', text: L('未启用', 'Disabled') };
+		return { cls: 'is-warn', text: L('未启用', 'Disabled') };
 	}
 	var qc = normalizeQosConsumer(d.qos_consumer);
 	if (!qc.active) {
-		return { cls: 'badge-pill is-warn', text: L('仅打标', 'Tagging Only') };
+		return { cls: 'is-warn', text: L('仅打标', 'Tagging Only') };
 	}
 	if (activeCnt > 0) {
-		return { cls: 'badge-pill is-ok mono tabular', text: L('对局中 · ' + activeCnt + ' 流', 'In Match · ' + activeCnt) };
+		return { cls: 'is-ok mono tabular', text: L('对局中 · ' + activeCnt + ' 流', 'In Match · ' + activeCnt) };
 	}
 	if (d.nft_status === 'active') {
-		return { cls: 'badge-pill is-ok', text: L('守护中', 'Ready') };
+		return { cls: 'is-ok', text: L('守护中', 'Ready') };
 	}
-	return { cls: 'badge-pill', text: L('待命中', 'Standby') };
+	return { cls: 'is-muted', text: L('待命中', 'Standby') };
+}
+
+function setCardPill(pill, toneCls, text) {
+	if (!pill) return;
+	var lbl = pill.querySelector ? pill.querySelector('.z-status-lbl') : null;
+	if (lbl || (pill.classList && pill.classList.contains('z-status'))) {
+		pill.className = 'z-status ' + (toneCls || 'is-muted');
+		if (lbl) {
+			lbl.textContent = text;
+		} else {
+			pill.innerHTML = '<span class="z-status-dot" aria-hidden="true"></span><span class="z-status-lbl">' + esc(text) + '</span>';
+		}
+		return;
+	}
+	pill.className = 'badge-pill' + (toneCls ? (' ' + toneCls) : '');
+	pill.textContent = text;
 }
 
 function renderCardQosKvHtml(d) {
@@ -817,23 +833,18 @@ return baseclass.extend({
 
 	renderCard: function(host) {
 		var ov = host && host.ov;
-		var box = (ov && typeof ov.byId === 'function') ? ov.byId('zora-gb-body') : gEl('zora-gb-body');
-		var pill = (ov && typeof ov.byId === 'function') ? ov.byId('zora-gb-pill') : gEl('zora-gb-pill');
+		var byId = (ov && typeof ov.byId === 'function') ? function(id) { return ov.byId(id); } : gEl;
+		var box = byId('zora-ext-' + WIDGET_ID + '-body') || byId('zora-gb-body');
+		var pill = byId('zora-ext-' + WIDGET_ID + '-pill') || byId('zora-gb-pill');
 		if (!box) return;
 		var d = host && host.data ? host.data.game_boost : null;
 		if (!d) {
-			if (pill) {
-				pill.className = 'badge-pill mono tabular';
-				pill.textContent = L('连接中…', 'Connecting…');
-			}
+			setCardPill(pill, 'is-muted mono tabular', L('连接中…', 'Connecting…'));
 			box.innerHTML = '<div class="zora-empty"><div class="spinning">' + esc(L('正在连接游戏加速…', 'Connecting to Game Boost…')) + '</div></div>';
 			return;
 		}
 		if (!d.available) {
-			if (pill) {
-				pill.className = 'badge-pill';
-				pill.textContent = L('未启用', 'Disabled');
-			}
+			setCardPill(pill, 'is-muted', L('未启用', 'Disabled'));
 			var reason = d.error
 				? (L('模块通信异常：', 'Module error: ') + d.error)
 				: L('请在「设置 → 模块」中启用 zora.game.boost', 'Enable zora.game.boost in Settings → Modules');
@@ -847,10 +858,7 @@ return baseclass.extend({
 		}
 
 		var pm = cardPillMeta(d);
-		if (pill) {
-			pill.className = pm.cls;
-			pill.textContent = pm.text;
-		}
+		setCardPill(pill, pm.cls, pm.text);
 
 		if (!box._zoraGbBound) {
 			box._zoraGbBound = true;

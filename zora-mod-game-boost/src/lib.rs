@@ -1659,7 +1659,7 @@ mod tests {
         let manifest = module_manifest();
         validate_manifest(&manifest).expect("manifest must validate");
         assert_eq!(manifest.id, "zora.game.boost");
-        assert_eq!(manifest.version, "0.1.2");
+        assert_eq!(manifest.version, "0.1.3");
         assert_eq!(manifest.kind, ModuleKind::L2);
         assert_eq!(manifest.scope, ModuleScope::Local);
         assert_eq!(manifest.min_zorad_version.as_deref(), Some("4.4.0"));

@@ -9,7 +9,7 @@ This repository is physically decoupled from the Zora host core (`rheatin/Zora`)
 | ID | Package | Latest | Description |
 |---|---|---|---|
 | `zora.ap.ssh` | [`zora-mod-ap-ssh`](./zora-mod-ap-ssh) | `0.1.2` | Read-only-by-default AP SSH telemetry (`qca_wlanconfig` RD08 + `iw nl80211`), UniFi-style `APs` Bento card (health KPIs, radio load bars, collapsed station list, `List \| Flow` topology), and wireless link badges (`6G/5G/2.4G` / `LAN`) published to Zora's `Clients` card |
-| `zora.game.boost` | [`zora-mod-game-boost`](./zora-mod-game-boost) | `0.1.2` | Passive 4-dim UDP game match detection on conntrack, server subnet learning, offline GeoIP + read-only AppID badges, surgical 90s `DSCP EF (46)` nftables tagging (`inet zora_game_boost`), and live downstream QoS consumer detection (`QoSmate` / `SQM CAKE diffserv`) |
+| `zora.game.boost` | [`zora-mod-game-boost`](./zora-mod-game-boost) | `0.1.3` | Passive 4-dim UDP game match detection on conntrack, server subnet learning, offline GeoIP + read-only AppID badges, surgical 90s `DSCP EF (46)` nftables tagging (`inet zora_game_boost`), and live downstream QoS consumer detection (`QoSmate` / `SQM CAKE diffserv`) |
 
 ## Game Boost: DSCP Mechanism & Downstream QoS Requirement
 
