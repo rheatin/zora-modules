@@ -550,12 +550,6 @@ impl SharedState {
                 if s.ef_tagged {
                     badges.push(json!({ "text": "EF", "tone": "ok" }));
                 }
-                if s.sibling_count > 0 {
-                    badges.push(json!({
-                        "text": format!("+{}", s.sibling_count),
-                        "tone": "accent",
-                    }));
-                }
                 if let Some(gb) = geo_badge(&s.geo_cc, &s.geo) {
                     badges.push(gb);
                 }
@@ -681,12 +675,6 @@ impl SharedState {
                 }
                 if s.ef_tagged {
                     badges.push(json!({ "text": "EF", "tone": "ok" }));
-                }
-                if s.sibling_count > 0 {
-                    badges.push(json!({
-                        "text": format!("+{}", s.sibling_count),
-                        "tone": "accent",
-                    }));
                 }
                 json!({
                     "title": format!("{} → {}:{}", s.src_ip, s.dst_ip, s.dport),
@@ -1659,7 +1647,7 @@ mod tests {
         let manifest = module_manifest();
         validate_manifest(&manifest).expect("manifest must validate");
         assert_eq!(manifest.id, "zora.game.boost");
-        assert_eq!(manifest.version, "0.1.4");
+        assert_eq!(manifest.version, "0.1.5");
         assert_eq!(manifest.kind, ModuleKind::L2);
         assert_eq!(manifest.scope, ModuleScope::Local);
         assert_eq!(manifest.min_zorad_version.as_deref(), Some("4.4.0"));
@@ -1997,6 +1985,11 @@ mod tests {
         assert_eq!(blocks[1]["items"].as_array().unwrap().len(), 1);
         assert_eq!(blocks[1]["items"][0]["title"], json!("Honor of Kings"));
         assert_eq!(blocks[1]["items"][0]["inspect_ip"], json!("192.168.1.105"));
+        let recent_badges = blocks[1]["items"][0]["badges"].as_array().unwrap();
+        assert!(
+            !recent_badges.iter().any(|b| b["text"] == json!("+1")),
+            "Bento card recent matches must not emit +N sibling_count badge"
+        );
 
         assert_eq!(blocks[2]["type"], json!("kv"));
         let kv_rows = blocks[2]["rows"].as_array().unwrap();
@@ -2057,6 +2050,11 @@ mod tests {
         );
         assert_eq!(sections[1]["header_action"]["confirm"], json!(true));
         assert_eq!(sections[1]["items"].as_array().unwrap().len(), 1);
+        let history_badges = sections[1]["items"][0]["badges"].as_array().unwrap();
+        assert!(
+            !history_badges.iter().any(|b| b["text"] == json!("+1")),
+            "SDUI history list must not emit +N sibling_count badge"
+        );
 
         // 2. Status pill transitions: monitor-only, disabled, active nft, missing QoS, and active flow
         {

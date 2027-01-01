@@ -517,7 +517,6 @@ function renderSessionsInnerHtml(items) {
 		var dport = s.dport != null ? String(s.dport) : '—';
 		var peakTx = fmtNum(s.peak_tx_pps, 0), peakRx = fmtNum(s.peak_rx_pps, 0);
 		var totalBytes = (Number(s.tx_bytes) || 0) + (Number(s.rx_bytes) || 0);
-		var siblings = Number(s.sibling_count || 0);
 		return '<div class="zora-compact-row" style="align-items:flex-start;flex-wrap:wrap;">' +
 			'<div class="zora-compact-main" style="display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 100%;width:100%;">' +
 				'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;max-width:100%;">' +
@@ -526,7 +525,6 @@ function renderSessionsInnerHtml(items) {
 					renderTagBadgesHtml(s.label, s.app_name, s.dst_subnet) +
 					renderGeoBadgeHtml(s.geo_cc, s.geo) +
 					(s.ef_tagged ? '<span class="badge-pill is-xs is-ok mono">EF</span>' : '') +
-					(siblings > 0 ? ('<span class="badge-pill is-xs is-accent mono">+' + esc(String(siblings)) + '</span>') : '') +
 				'</div>' +
 				'<div class="zora-muted-note mono tabular" style="font-size:var(--fs-xs);display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere;">' +
 					'<span style="overflow-wrap:anywhere;">' + esc(srcIp + ' → ' + dstIp + ':' + dport) + '</span>' +
