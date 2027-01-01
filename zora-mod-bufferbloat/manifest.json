@@ -1,0 +1,33 @@
+{
+  "id": "zora.bufferbloat",
+  "version": "0.1.0",
+  "kind": "l2",
+  "scope": "remote",
+  "min_zorad_version": "4.4.0",
+  "display_name": "Bufferbloat",
+  "description": "Measure WAN idle vs loaded download/upload latency, Waveform A+~F grade, Apple RPM, and QoSmate/SQM tuning advice",
+  "read_actions": [
+    "status",
+    "live",
+    "history",
+    "config_get",
+    "ui_schema"
+  ],
+  "write_actions": [
+    "run_start",
+    "run_cancel",
+    "config_set",
+    "history_note",
+    "history_delete",
+    "history_clear"
+  ],
+  "allowed_paths": ["data"],
+  "ui_entry": "ui/index.html",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "signature": null,
+  "limits": {
+    "mem_mb": 32,
+    "rpc_timeout_ms": 2000,
+    "job_timeout_ms": 45000
+  }
+}
