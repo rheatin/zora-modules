@@ -306,12 +306,16 @@ fn push_label_and_app_badges(badges: &mut Vec<Value>, label: &str, app_name: &st
     let lbl = label.trim();
     let app = app_name.trim();
     if !lbl.is_empty() {
-        badges.push(json!({ "text": lbl, "tone": "accent" }));
-        if !app.is_empty() && app != lbl {
-            badges.push(json!({ "text": app, "tone": "muted" }));
+        if !app.is_empty() && app == lbl {
+            badges.push(json!({ "text": app, "kind": "app", "app_class": "game" }));
+        } else {
+            badges.push(json!({ "text": lbl, "tone": "accent" }));
+            if !app.is_empty() {
+                badges.push(json!({ "text": app, "kind": "app", "app_class": "game" }));
+            }
         }
     } else if !app.is_empty() {
-        badges.push(json!({ "text": app, "tone": "accent" }));
+        badges.push(json!({ "text": app, "kind": "app", "app_class": "game" }));
     }
 }
 
@@ -2401,8 +2405,8 @@ mod tests {
         let confined = ConfinedDir::open(&storage).unwrap();
 
         // Seed 2 learned servers & 2 sessions:
-        // 1) 60.29.247.0/24 -> manual label "王者五排" + auto app_name "王者荣耀" (differ -> label accent + app_name muted)
-        // 2) 153.3.246.0/24 -> empty label + auto app_name "Steam" (-> app_name accent)
+        // 1) 60.29.247.0/24 -> manual label "王者五排" + auto app_name "王者荣耀" (differ -> label accent + app_name kind:app)
+        // 2) 153.3.246.0/24 -> empty label + auto app_name "Steam" (-> app_name kind:app without tone:accent)
         write_json_atomic(
             &confined,
             &storage,
@@ -2569,34 +2573,37 @@ mod tests {
             let ui = guard.action_ui_schema(3000, "active", 100, 10000, &QosConsumerStatus::none());
 
             // 1. card.blocks[1] = Active Match Flows
+            let steam_app_badge = json!({ "text": "Steam", "kind": "app", "app_class": "game" });
+            let hok_app_badge = json!({ "text": "王者荣耀", "kind": "app", "app_class": "game" });
             let active_items = ui["card"]["blocks"][1]["items"].as_array().unwrap();
             let active_steam = active_items.iter().find(|i| i["app_name"] == json!("Steam")).unwrap();
-            assert!(active_steam["badges"]
-                .as_array()
-                .unwrap()
-                .contains(&json!({ "text": "Steam", "tone": "accent" })));
+            let active_steam_badges = active_steam["badges"].as_array().unwrap();
+            assert!(active_steam_badges.contains(&steam_app_badge));
+            assert!(!active_steam_badges
+                .iter()
+                .any(|b| b["text"] == json!("Steam") && b.get("tone").is_some()));
             let active_hok = active_items.iter().find(|i| i["app_name"] == json!("王者荣耀")).unwrap();
             let active_hok_badges = active_hok["badges"].as_array().unwrap();
             assert!(active_hok_badges.contains(&json!({ "text": "王者五排", "tone": "accent" })));
-            assert!(active_hok_badges.contains(&json!({ "text": "王者荣耀", "tone": "muted" })));
+            assert!(active_hok_badges.contains(&hok_app_badge));
+            assert!(!active_hok_badges
+                .iter()
+                .any(|b| b["text"] == json!("王者荣耀") && b.get("tone").is_some()));
 
             // 2. card.blocks[2] = Recent Matches
             let recent_items = ui["card"]["blocks"][2]["items"].as_array().unwrap();
             assert_eq!(recent_items[0]["title"], json!("王者五排"));
             assert_eq!(recent_items[0]["app_name"], json!("王者荣耀"));
-            assert!(recent_items[0]["badges"]
-                .as_array()
-                .unwrap()
-                .contains(&json!({ "text": "王者五排", "tone": "accent" })));
-            assert!(recent_items[0]["badges"]
-                .as_array()
-                .unwrap()
-                .contains(&json!({ "text": "王者荣耀", "tone": "muted" })));
+            let recent0_badges = recent_items[0]["badges"].as_array().unwrap();
+            assert!(recent0_badges.contains(&json!({ "text": "王者五排", "tone": "accent" })));
+            assert!(recent0_badges.contains(&hok_app_badge));
+            assert!(recent0_badges.contains(&json!({ "text": "EF", "tone": "ok" })));
             assert_eq!(recent_items[1]["app_name"], json!("Steam"));
-            assert!(recent_items[1]["badges"]
-                .as_array()
-                .unwrap()
-                .contains(&json!({ "text": "Steam", "tone": "accent" })));
+            let recent1_badges = recent_items[1]["badges"].as_array().unwrap();
+            assert!(recent1_badges.contains(&steam_app_badge));
+            assert!(!recent1_badges
+                .iter()
+                .any(|b| b["text"] == json!("Steam") && b.get("tone").is_some()));
 
             // 3. config.sections[0] = Learned Game Servers
             let learned_ui = ui["config"]["sections"][0]["items"].as_array().unwrap();
@@ -2608,12 +2615,12 @@ mod tests {
             assert!(learned_ui[0]["badges"]
                 .as_array()
                 .unwrap()
-                .contains(&json!({ "text": "王者荣耀", "tone": "muted" })));
+                .contains(&hok_app_badge));
             assert_eq!(learned_ui[1]["app_name"], json!("Steam"));
             assert!(learned_ui[1]["badges"]
                 .as_array()
                 .unwrap()
-                .contains(&json!({ "text": "Steam", "tone": "accent" })));
+                .contains(&steam_app_badge));
 
             // 4. config.sections[1] = Recent Matches
             let hist_ui = ui["config"]["sections"][1]["items"].as_array().unwrap();
@@ -2625,20 +2632,20 @@ mod tests {
             assert!(hist_ui[0]["badges"]
                 .as_array()
                 .unwrap()
-                .contains(&json!({ "text": "王者荣耀", "tone": "muted" })));
+                .contains(&hok_app_badge));
             assert_eq!(hist_ui[1]["app_name"], json!("Steam"));
             assert!(hist_ui[1]["badges"]
                 .as_array()
                 .unwrap()
-                .contains(&json!({ "text": "Steam", "tone": "accent" })));
+                .contains(&steam_app_badge));
         }
 
-        // Verify equal label == app_name emits only one accent badge (no duplicate secondary).
+        // Verify equal label == app_name emits only one kind:app badge (no duplicate, no tone:accent).
         let mut dedup_badges = Vec::new();
         push_label_and_app_badges(&mut dedup_badges, "王者荣耀", "王者荣耀");
         assert_eq!(
             dedup_badges,
-            vec![json!({ "text": "王者荣耀", "tone": "accent" })]
+            vec![json!({ "text": "王者荣耀", "kind": "app", "app_class": "game" })]
         );
 
         module.stop(&ctx).expect("stop");
