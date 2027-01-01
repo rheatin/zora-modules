@@ -36,9 +36,9 @@ use zora_module::{
 };
 
 use crate::engine::{
-    builtin_presets, execute_benchmark, now_unix_secs, BufferbloatConfig, BufferbloatRunRecord,
-    CustomSource, LiveRunState, RunTiming, ScenarioScores, MAX_CUSTOM_SOURCES, MAX_HISTORY,
-    MAX_NOTE_CHARS, MAX_WARMUP_MS,
+    builtin_presets, execute_benchmark, normalize_test_mode, now_unix_secs, timing_for_mode,
+    BufferbloatConfig, BufferbloatRunRecord, CustomSource, LiveRunState, RunTiming, ScenarioScores,
+    MAX_CUSTOM_SOURCES, MAX_HISTORY, MAX_NOTE_CHARS, MAX_WARMUP_MS,
 };
 use crate::http::ParsedUrl;
 
@@ -382,6 +382,7 @@ impl BufferbloatModule {
         live_arc: &Arc<Mutex<LiveRunState>>,
         timing_override: Option<RunTiming>,
         source_override: Option<&str>,
+        mode_override: Option<&str>,
         triggered_by: &str,
     ) -> Result<Value, ModuleError> {
         let mut st = state_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -400,11 +401,13 @@ impl BufferbloatModule {
             .config
             .resolve_source(source_override)
             .map_err(ModuleError::einval)?;
-        let cfg = st.config.clone();
-        let mut timing = timing_override.unwrap_or_default();
-        if timing_override.is_none() {
-            timing.concurrency = cfg.concurrency.clamp(1, 8);
-        }
+        let mut cfg = st.config.clone();
+        let effective_mode = mode_override
+            .map(normalize_test_mode)
+            .unwrap_or_else(|| cfg.normalized_mode());
+        cfg.test_mode = effective_mode.to_string();
+        let timing = timing_override
+            .unwrap_or_else(|| timing_for_mode(effective_mode, cfg.concurrency));
 
         let seq = JOB_SEQ.fetch_add(1, Ordering::Relaxed);
         let job_id = format!("bb_{}_{}", now_unix_secs(), seq);
@@ -416,6 +419,7 @@ impl BufferbloatModule {
             *lv = LiveRunState {
                 running: true,
                 job_id: Some(job_id.clone()),
+                test_mode: effective_mode.to_string(),
                 phase: "idle".to_string(),
                 progress_pct: 0,
                 source_id: source.id.clone(),
@@ -424,10 +428,12 @@ impl BufferbloatModule {
                 elapsed_ms: 0,
                 current_rtt_ms: None,
                 current_ef_rtt_ms: None,
+                current_cs1_rtt_ms: None,
                 current_mbps: 0.0,
                 idle: None,
                 download: None,
                 upload: None,
+                bidirectional: None,
                 samples: Vec::new(),
                 error: None,
                 last_result: lv.last_result.clone(),
@@ -461,11 +467,13 @@ impl BufferbloatModule {
                     }
                     let mut lv = live_bg.lock().unwrap_or_else(|e| e.into_inner());
                     lv.running = false;
+                    lv.test_mode = rec.test_mode.clone();
                     lv.phase = "done".to_string();
                     lv.progress_pct = 100;
                     lv.idle = Some(rec.idle.clone());
                     lv.download = Some(rec.download.clone());
                     lv.upload = Some(rec.upload.clone());
+                    lv.bidirectional = rec.bidirectional.clone();
                     lv.dscp = Some(rec.dscp.clone());
                     lv.scenarios = rec.scenarios.clone();
                     lv.error = None;
@@ -493,6 +501,7 @@ impl BufferbloatModule {
         Ok(json!({
             "ok": true,
             "job_id": job_id,
+            "test_mode": effective_mode,
             "source_id": source.id,
             "source_name": source.name,
             "running": true,
@@ -527,11 +536,13 @@ impl BufferbloatModule {
             "requests": st.requests,
             "history_count": st.history.len(),
             "preset_id": st.config.preset_id,
+            "test_mode": st.config.normalized_mode(),
             "schedule_enabled": st.config.schedule_enabled,
             "dscp_probe_enabled": st.config.dscp_probe_enabled,
             "latest_grade": latest.map(|r| r.grade.as_str()),
             "latest_ts": latest.map(|r| r.ts),
             "latest_rpm": latest.map(|r| r.rpm_loaded),
+            "latest_test_mode": latest.map(|r| r.test_mode.as_str()),
             "latest_dscp_status": latest.map(|r| r.dscp.status.as_str()),
         })
     }
@@ -542,14 +553,18 @@ impl BufferbloatModule {
         if lv.last_result.is_none() {
             lv.last_result = st.history.first().cloned();
         }
-        if !lv.running {
-            if let Some(ref r) = lv.last_result {
-                if lv.dscp.is_none() {
-                    lv.dscp = Some(r.dscp.clone());
-                }
-                if lv.scenarios.gaming.level.is_empty() {
-                    lv.scenarios = r.scenarios.clone();
-                }
+        if lv.test_mode.is_empty() {
+            lv.test_mode = st.config.normalized_mode().to_string();
+        }
+        if let (false, Some(r)) = (lv.running, lv.last_result.as_ref()) {
+            if lv.bidirectional.is_none() {
+                lv.bidirectional = r.bidirectional.clone();
+            }
+            if lv.dscp.is_none() {
+                lv.dscp = Some(r.dscp.clone());
+            }
+            if lv.scenarios.gaming.level.is_empty() {
+                lv.scenarios = r.scenarios.clone();
             }
         }
         let mut out = serde_json::to_value(&lv).unwrap_or_else(|_| json!({}));
@@ -578,10 +593,8 @@ impl BufferbloatModule {
             .take(limit)
             .map(|r| {
                 let mut v = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
-                if !include_samples {
-                    if let Some(obj) = v.as_object_mut() {
-                        obj.remove("samples");
-                    }
+                if let (false, Some(obj)) = (include_samples, v.as_object_mut()) {
+                    obj.remove("samples");
                 }
                 v
             })
@@ -618,6 +631,9 @@ impl BufferbloatModule {
             if !clean.is_empty() {
                 next.preset_id = clean.to_string();
             }
+        }
+        if let Some(mode) = params.get("test_mode").and_then(Value::as_str) {
+            next.test_mode = normalize_test_mode(mode).to_string();
         }
         // Validate that selected preset_id exists in builtins or custom_sources.
         next.resolve_source(None).map_err(ModuleError::einval)?;
@@ -727,6 +743,7 @@ impl BufferbloatModule {
         st.persist_history()?;
         let mut lv = self.live.lock().unwrap_or_else(|e| e.into_inner());
         lv.last_result = None;
+        lv.bidirectional = None;
         lv.dscp = None;
         lv.scenarios = ScenarioScores::default();
         Ok(json!({ "ok": true, "count": 0 }))
@@ -790,8 +807,8 @@ impl BufferbloatModule {
             "poll_sec": if lv.running { 1 } else { 15 },
             "card": {
                 "widget_id": "bufferbloat",
-                "def_w": 4,
-                "def_h": 2,
+                "def_w": 6,
+                "def_h": 3,
                 "status_pill": status_pill,
                 "blocks": [
                     { "type": "kpi_row", "items": kpis }
@@ -802,6 +819,28 @@ impl BufferbloatModule {
                 "write_action": "config_set",
                 "submit_label": { "zh": "保存配置", "en": "Save Settings" },
                 "fields": [
+                    {
+                        "key": "test_mode",
+                        "type": "select",
+                        "label": { "zh": "压测模式", "en": "Test Mode" },
+                        "value": st.config.normalized_mode(),
+                        "options": [
+                            {
+                                "value": "standard",
+                                "label": {
+                                    "zh": "标准 · Waveform (5s+15s+15s)",
+                                    "en": "Standard · Waveform (5s+15s+15s)"
+                                }
+                            },
+                            {
+                                "value": "rrul",
+                                "label": {
+                                    "zh": "深度 · RRUL 双向满载 (5s+12s+12s+10s · 三轨 DSCP)",
+                                    "en": "Deep · RRUL Bidirectional (5s+12s+12s+10s · 3-Track DSCP)"
+                                }
+                            }
+                        ],
+                    },
                     {
                         "key": "preset_id",
                         "type": "text",
@@ -817,7 +856,7 @@ impl BufferbloatModule {
                     {
                         "key": "dscp_probe_enabled",
                         "type": "bool",
-                        "label": { "zh": "DSCP EF 优先队列探针", "en": "DSCP EF Priority Probe" },
+                        "label": { "zh": "DSCP 优先队列探针 (EF / CS1)", "en": "DSCP Priority Probe (EF / CS1)" },
                         "value": st.config.dscp_probe_enabled,
                     },
                 ],
@@ -850,11 +889,13 @@ impl BufferbloatModule {
         match action {
             "run_start" => {
                 let src = params.get("source_id").and_then(Value::as_str);
+                let mode = params.get("test_mode").and_then(Value::as_str);
                 Self::spawn_run(
                     &self.state,
                     &self.live,
                     self.runtime_cfg.timing_override,
                     src,
+                    mode,
                     "manual",
                 )
             }
@@ -931,8 +972,10 @@ impl ZoraModule for BufferbloatModule {
         let confined = ConfinedDir::open(&storage_dir)
             .map_err(|e| ModuleError::from_io("open confined module data dir", e))?;
 
-        let cfg = read_json_confined::<BufferbloatConfig>(&confined, CONFIG_FILE, MAX_CONFIG_BYTES)?
+        let mut cfg = read_json_confined::<BufferbloatConfig>(&confined, CONFIG_FILE, MAX_CONFIG_BYTES)?
             .unwrap_or_default();
+        cfg.test_mode = normalize_test_mode(&cfg.test_mode).to_string();
+        cfg.warmup_ms = cfg.warmup_ms.min(MAX_WARMUP_MS);
         let mut hist = read_json_confined::<Vec<BufferbloatRunRecord>>(
             &confined,
             HISTORY_FILE,
@@ -988,7 +1031,7 @@ impl ZoraModule for BufferbloatModule {
                             let mut st = state_bg.lock().unwrap_or_else(|e| e.into_inner());
                             st.last_scheduled_day = day;
                         }
-                        let _ = Self::spawn_run(&state_bg, &live_bg, timing_ov, None, "schedule");
+                        let _ = Self::spawn_run(&state_bg, &live_bg, timing_ov, None, None, "schedule");
                     }
                 }
                 thread::sleep(Duration::from_millis(SCHED_POLL_SLICE_MS));
@@ -1351,12 +1394,13 @@ mod tests {
         let m = module_manifest();
         validate_manifest(&m).expect("manifest must validate");
         assert_eq!(m.id, "zora.bufferbloat");
+        assert_eq!(m.version, "0.2.0");
         assert_eq!(m.kind, ModuleKind::L2);
         assert_eq!(m.scope, ModuleScope::Remote);
         assert_eq!(m.min_zorad_version.as_deref(), Some("4.4.0"));
         assert_eq!(m.limits.mem_mb, 32);
         assert_eq!(m.limits.rpc_timeout_ms, 2000);
-        assert_eq!(m.limits.job_timeout_ms, 45000);
+        assert_eq!(m.limits.job_timeout_ms, 90000);
         assert_eq!(
             m.read_actions,
             vec!["status", "live", "history", "config_get", "ui_schema"]
@@ -1402,6 +1446,7 @@ mod tests {
             idle_ms: 260,
             dl_ms: 420,
             ul_ms: 420,
+            bidir_ms: 0,
             probe_interval_ms: 50,
             concurrency: 2,
         };
@@ -1519,6 +1564,7 @@ mod tests {
             idle_ms: 150,
             dl_ms: 250,
             ul_ms: 250,
+            bidir_ms: 0,
             probe_interval_ms: 40,
             concurrency: 2,
         };
@@ -1567,6 +1613,7 @@ mod tests {
             idle_ms: 3_000,
             dl_ms: 3_000,
             ul_ms: 3_000,
+            bidir_ms: 0,
             probe_interval_ms: 50,
             concurrency: 2,
         };
@@ -1680,22 +1727,33 @@ mod tests {
         assert!(saw_cf_warn, "cloudflare preset must include explicit warning");
         assert!(saw_cn_dual, "cn_dual preset must configure both download and upload URLs");
 
-        // Config overrides & warmup/dscp validation.
+        // Config overrides & test_mode/warmup/dscp validation.
         let cfg_upd = module
             .write_action(
                 "config_set",
                 &json!({
+                    "test_mode": "rrul",
                     "dscp_probe_enabled": false,
                     "warmup_ms": 9999,
                     "upload_url_override": "https://example.com/upload",
                 }),
             )
             .expect("config_set new fields");
+        assert_eq!(cfg_upd["config"]["test_mode"], "rrul");
         assert_eq!(cfg_upd["config"]["dscp_probe_enabled"], false);
         assert_eq!(cfg_upd["config"]["warmup_ms"], MAX_WARMUP_MS);
         assert_eq!(
             cfg_upd["config"]["upload_url_override"],
             "https://example.com/upload"
+        );
+        // Legacy/invalid test_mode normalizes cleanly back to "standard".
+        let cfg_norm = module
+            .write_action("config_set", &json!({ "test_mode": "quick" }))
+            .expect("config_set legacy mode fallback");
+        assert_eq!(cfg_norm["config"]["test_mode"], "standard");
+        assert_eq!(
+            module.read_action("status", &json!({})).unwrap()["test_mode"],
+            "standard"
         );
         assert!(
             module
@@ -1706,6 +1764,13 @@ mod tests {
 
         let ui = module.read_action("ui_schema", &json!({})).unwrap();
         assert_eq!(ui["schema_version"], 1);
+        let ui_fields = ui["config"]["fields"].as_array().expect("ui_schema fields");
+        let mode_field = ui_fields
+            .iter()
+            .find(|f| f["key"] == "test_mode")
+            .expect("test_mode field in ui_schema");
+        assert_eq!(mode_field["type"], "select");
+        assert_eq!(mode_field["options"].as_array().unwrap().len(), 2);
 
         // ACL enforcement: write action via Read must be rejected; read action via Write must be rejected.
         assert!(matches!(
@@ -1736,6 +1801,7 @@ mod tests {
                 st.push_record(BufferbloatRunRecord {
                     id: format!("rec-{i}"),
                     ts: 1_700_000_000 + i,
+                    test_mode: "standard".to_string(),
                     source_id: "apple_cn".to_string(),
                     source_name: "Apple CDN".to_string(),
                     grade: "A".to_string(),
@@ -1745,6 +1811,7 @@ mod tests {
                     rpm_loaded: 2400,
                     download: crate::engine::PhaseMetrics::skipped("synthetic"),
                     upload: crate::engine::PhaseMetrics::skipped("no upload url"),
+                    bidirectional: None,
                     upload_skipped: true,
                     saturation_warning: false,
                     warnings: Vec::new(),
@@ -1766,5 +1833,123 @@ mod tests {
             handle_request(&mut module, &WireRequest::Stop),
             WireResponse::Stop { ok: true }
         ));
+    }
+
+    #[test]
+    fn loopback_rrul_bidirectional_and_three_track_probes_and_skip_without_upload() {
+        let srv = MockServer::start(4, 35, 200, 1);
+        let root = TempRoot::new("loopback-rrul");
+        let timing = RunTiming {
+            idle_ms: 200,
+            dl_ms: 300,
+            ul_ms: 300,
+            bidir_ms: 350,
+            probe_interval_ms: 50,
+            concurrency: 4,
+        };
+        let mut module =
+            BufferbloatModule::new(BufferbloatRuntimeConfig::new(&root.0).with_timing(timing));
+        let ctx = ModuleContext::new(&root.0, MODULE_ID);
+        module.start(&ctx).unwrap();
+
+        let base = format!("http://127.0.0.1:{}", srv.port);
+        module
+            .write_action(
+                "config_set",
+                &json!({
+                    "preset_id": "rrul_dual",
+                    "test_mode": "standard",
+                    "warmup_ms": 0,
+                    "custom_sources": [
+                        {
+                            "id": "rrul_dual",
+                            "name": "RRUL Dual",
+                            "download_url": format!("{base}/dl"),
+                            "upload_url": format!("{base}/ul"),
+                            "probe_url": format!("{base}/probe")
+                        },
+                        {
+                            "id": "rrul_dl_only",
+                            "name": "RRUL DL Only",
+                            "download_url": format!("{base}/dl"),
+                            "upload_url": "",
+                            "probe_url": format!("{base}/probe")
+                        }
+                    ]
+                }),
+            )
+            .expect("config_set");
+
+        // Trigger RRUL via run_start test_mode override (while config stays "standard").
+        let started = module
+            .write_action("run_start", &json!({ "test_mode": "rrul" }))
+            .expect("run_start rrul");
+        assert_eq!(started["test_mode"], "rrul");
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut done = false;
+        while Instant::now() < deadline {
+            let lv = module.read_action("live", &json!({})).unwrap();
+            if lv["running"] == false && lv["phase"] == "done" {
+                done = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(done, "rrul benchmark did not finish in time");
+
+        let hist = module.read_action("history", &json!({})).unwrap();
+        let rec = &hist["items"][0];
+        assert_eq!(rec["test_mode"], "rrul");
+        assert_eq!(rec["bidirectional"]["status"], "ok");
+        assert!(rec["bidirectional"]["dl_mbps_avg"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(rec["bidirectional"]["ul_mbps_avg"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(rec["bidirectional"]["rpm"].as_u64().unwrap_or(0) > 0);
+
+        let samples = rec["samples"].as_array().unwrap();
+        let bidir_pts: Vec<&Value> = samples
+            .iter()
+            .filter(|s| s["phase"] == "bidirectional")
+            .collect();
+        assert!(!bidir_pts.is_empty(), "expected bidirectional timeline samples");
+        assert!(
+            bidir_pts.iter().any(|s| s["cs1_rtt_ms"].as_f64().is_some()),
+            "expected cs1_rtt_ms in RRUL timeline samples"
+        );
+        assert!(
+            bidir_pts.iter().any(|s| s["ul_mbps"].as_f64().is_some()),
+            "expected ul_mbps in bidirectional timeline samples"
+        );
+
+        let lv = module.read_action("live", &json!({})).unwrap();
+        assert_eq!(lv["test_mode"], "rrul");
+        assert_eq!(lv["bidirectional"]["status"], "ok");
+
+        // RRUL with no upload URL must mark bidirectional skipped honestly.
+        let started2 = module
+            .write_action(
+                "run_start",
+                &json!({ "source_id": "rrul_dl_only", "test_mode": "rrul" }),
+            )
+            .expect("run_start rrul dl only");
+        assert_eq!(started2["test_mode"], "rrul");
+        let deadline2 = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline2 {
+            let lv2 = module.read_action("live", &json!({})).unwrap();
+            if lv2["running"] == false && lv2["phase"] == "done" {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let hist2 = module.read_action("history", &json!({})).unwrap();
+        let rec2 = &hist2["items"][0];
+        assert_eq!(rec2["test_mode"], "rrul");
+        assert_eq!(rec2["bidirectional"]["status"], "skipped");
+        assert!(rec2["bidirectional"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("未配置上传源"));
+
+        module.stop(&ctx).unwrap();
     }
 }

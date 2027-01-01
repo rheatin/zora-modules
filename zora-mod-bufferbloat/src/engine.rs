@@ -19,8 +19,20 @@ pub const MAX_NOTE_CHARS: usize = 96;
 pub const DEFAULT_CONCURRENCY: u8 = 4;
 pub const DEFAULT_DL_MAX_MB: u64 = 1024;
 pub const DEFAULT_UL_MAX_MB: u64 = 256;
-pub const DEFAULT_WARMUP_MS: u64 = 1500;
-pub const MAX_WARMUP_MS: u64 = 4000;
+pub const DEFAULT_WARMUP_MS: u64 = 2000;
+pub const MAX_WARMUP_MS: u64 = 5000;
+pub const MODE_STANDARD: &str = "standard";
+pub const MODE_RRUL: &str = "rrul";
+
+/// Normalize any mode string to one of the two authoritative pro modes (`"standard"` or `"rrul"`).
+/// Legacy or unknown values always fall back to `"standard"`.
+pub fn normalize_test_mode(mode: &str) -> &'static str {
+    if mode.trim().eq_ignore_ascii_case(MODE_RRUL) {
+        MODE_RRUL
+    } else {
+        MODE_STANDARD
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PresetSource {
@@ -112,6 +124,8 @@ pub struct CustomSource {
 pub struct BufferbloatConfig {
     #[serde(default = "default_preset_id")]
     pub preset_id: String,
+    #[serde(default = "default_test_mode")]
+    pub test_mode: String,
     #[serde(default)]
     pub custom_sources: Vec<CustomSource>,
     #[serde(default)]
@@ -146,6 +160,10 @@ fn default_preset_id() -> String {
     "apple_cn".to_string()
 }
 
+fn default_test_mode() -> String {
+    MODE_STANDARD.to_string()
+}
+
 fn default_concurrency() -> u8 {
     DEFAULT_CONCURRENCY
 }
@@ -178,6 +196,7 @@ impl Default for BufferbloatConfig {
     fn default() -> Self {
         Self {
             preset_id: default_preset_id(),
+            test_mode: default_test_mode(),
             custom_sources: Vec::new(),
             reference_dl_mbps: None,
             reference_ul_mbps: None,
@@ -207,6 +226,10 @@ pub struct ResolvedSource {
 }
 
 impl BufferbloatConfig {
+    pub fn normalized_mode(&self) -> &'static str {
+        normalize_test_mode(&self.test_mode)
+    }
+
     pub fn resolve_source(&self, override_id: Option<&str>) -> Result<ResolvedSource, String> {
         let wanted = override_id
             .map(str::trim)
@@ -250,24 +273,43 @@ impl BufferbloatConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunTiming {
     pub idle_ms: u64,
     pub dl_ms: u64,
     pub ul_ms: u64,
+    pub bidir_ms: u64,
     pub probe_interval_ms: u64,
     pub concurrency: u8,
 }
 
+/// Authoritative pro-mode durations (`standard`: 5s+15s+15s, `rrul`: 5s+12s+12s+10s).
+/// Any legacy/unknown mode falls back to `"standard"`.
+pub fn timing_for_mode(mode: &str, concurrency: u8) -> RunTiming {
+    let conc = concurrency.clamp(1, 8);
+    match normalize_test_mode(mode) {
+        MODE_RRUL => RunTiming {
+            idle_ms: 5_000,
+            dl_ms: 12_000,
+            ul_ms: 12_000,
+            bidir_ms: 10_000,
+            probe_interval_ms: 200,
+            concurrency: conc,
+        },
+        _ => RunTiming {
+            idle_ms: 5_000,
+            dl_ms: 15_000,
+            ul_ms: 15_000,
+            bidir_ms: 0,
+            probe_interval_ms: 200,
+            concurrency: conc,
+        },
+    }
+}
+
 impl Default for RunTiming {
     fn default() -> Self {
-        Self {
-            idle_ms: 3_000,
-            dl_ms: 8_000,
-            ul_ms: 8_000,
-            probe_interval_ms: 200,
-            concurrency: DEFAULT_CONCURRENCY,
-        }
+        timing_for_mode(MODE_STANDARD, DEFAULT_CONCURRENCY)
     }
 }
 
@@ -340,6 +382,62 @@ impl PhaseMetrics {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BidirMetrics {
+    /// `"ok"` | `"skipped"` | `"unsatisfied"` | `"error"`
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub dl_mbps_avg: f64,
+    #[serde(default)]
+    pub dl_mbps_peak: f64,
+    #[serde(default)]
+    pub ul_mbps_avg: f64,
+    #[serde(default)]
+    pub ul_mbps_peak: f64,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub latency: LatencyStats,
+    #[serde(default)]
+    pub delta_ms: f64,
+    #[serde(default)]
+    pub rpm: u32,
+}
+
+impl BidirMetrics {
+    pub fn skipped(reason: impl Into<String>) -> Self {
+        Self {
+            status: "skipped".to_string(),
+            reason: Some(reason.into()),
+            dl_mbps_avg: 0.0,
+            dl_mbps_peak: 0.0,
+            ul_mbps_avg: 0.0,
+            ul_mbps_peak: 0.0,
+            duration_ms: 0,
+            latency: LatencyStats::default(),
+            delta_ms: 0.0,
+            rpm: 0,
+        }
+    }
+
+    pub fn unsatisfied(reason: impl Into<String>, duration_ms: u64, latency: LatencyStats) -> Self {
+        Self {
+            status: "unsatisfied".to_string(),
+            reason: Some(reason.into()),
+            dl_mbps_avg: 0.0,
+            dl_mbps_peak: 0.0,
+            ul_mbps_avg: 0.0,
+            ul_mbps_peak: 0.0,
+            duration_ms,
+            latency,
+            delta_ms: 0.0,
+            rpm: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimelinePoint {
     pub t_ms: u64,
     pub phase: String,
@@ -347,12 +445,15 @@ pub struct TimelinePoint {
     pub rtt_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ef_rtt_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cs1_rtt_ms: Option<f64>,
+    /// Phase instantaneous throughput in Mbps (in `"bidirectional"`, holds DL Mbps while `ul_mbps` holds UL Mbps).
     pub mbps: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ul_mbps: Option<f64>,
     #[serde(default)]
     pub warmup: bool,
 }
-
-pub type TimeSample = TimelinePoint;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DscpVerification {
@@ -365,17 +466,25 @@ pub struct DscpVerification {
     #[serde(default)]
     pub nft_tagged_packets: u64,
     #[serde(default)]
+    pub cs1_nft_tagged_packets: u64,
+    #[serde(default)]
     pub voice_qdisc_delta_pkts: u64,
     #[serde(default)]
     pub default_qdisc_delta_pkts: u64,
     #[serde(default)]
+    pub bulk_qdisc_delta_pkts: u64,
+    #[serde(default)]
     pub cs0_loaded_p50_ms: f64,
     #[serde(default)]
     pub ef_loaded_p50_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cs1_loaded_p50_ms: Option<f64>,
     #[serde(default)]
     pub cs0_delta_ms: f64,
     #[serde(default)]
     pub ef_delta_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cs1_delta_ms: Option<f64>,
     #[serde(default)]
     pub benefit_ms: f64,
     /// `"disabled"` | `"unavailable"` | `"bypassed_wan"` | `"tagged_no_qos"` | `"verified"`
@@ -414,6 +523,8 @@ pub struct ScenarioScores {
 pub struct BufferbloatRunRecord {
     pub id: String,
     pub ts: u64,
+    #[serde(default = "default_test_mode")]
+    pub test_mode: String,
     pub source_id: String,
     pub source_name: String,
     pub grade: String,
@@ -423,6 +534,8 @@ pub struct BufferbloatRunRecord {
     pub rpm_loaded: u32,
     pub download: PhaseMetrics,
     pub upload: PhaseMetrics,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bidirectional: Option<BidirMetrics>,
     #[serde(default)]
     pub upload_skipped: bool,
     #[serde(default)]
@@ -447,7 +560,9 @@ pub struct BufferbloatRunRecord {
 pub struct LiveRunState {
     pub running: bool,
     pub job_id: Option<String>,
-    /// `"idle_ready"` | `"idle"` | `"download"` | `"upload"` | `"done"` | `"cancelled"` | `"error"`
+    #[serde(default = "default_test_mode")]
+    pub test_mode: String,
+    /// `"idle_ready"` | `"idle"` | `"download"` | `"upload"` | `"bidirectional"` | `"done"` | `"cancelled"` | `"error"`
     pub phase: String,
     pub progress_pct: u8,
     pub source_id: String,
@@ -457,10 +572,14 @@ pub struct LiveRunState {
     pub current_rtt_ms: Option<f64>,
     #[serde(default)]
     pub current_ef_rtt_ms: Option<f64>,
+    #[serde(default)]
+    pub current_cs1_rtt_ms: Option<f64>,
     pub current_mbps: f64,
     pub idle: Option<LatencyStats>,
     pub download: Option<PhaseMetrics>,
     pub upload: Option<PhaseMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bidirectional: Option<BidirMetrics>,
     pub samples: Vec<TimelinePoint>,
     pub error: Option<String>,
     pub last_result: Option<BufferbloatRunRecord>,
@@ -470,13 +589,12 @@ pub struct LiveRunState {
     pub scenarios: ScenarioScores,
 }
 
-pub type LiveSnapshot = LiveRunState;
-
 impl Default for LiveRunState {
     fn default() -> Self {
         Self {
             running: false,
             job_id: None,
+            test_mode: default_test_mode(),
             phase: "idle_ready".to_string(),
             progress_pct: 0,
             source_id: default_preset_id(),
@@ -485,10 +603,12 @@ impl Default for LiveRunState {
             elapsed_ms: 0,
             current_rtt_ms: None,
             current_ef_rtt_ms: None,
+            current_cs1_rtt_ms: None,
             current_mbps: 0.0,
             idle: None,
             download: None,
             upload: None,
+            bidirectional: None,
             samples: Vec::new(),
             error: None,
             last_result: None,
@@ -612,91 +732,137 @@ pub fn compute_latency_stats_with_loss(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn compute_dscp_verification(
-    enabled: bool,
-    qos_consumer: QosConsumer,
-    nft_applied: bool,
-    nft_tagged_packets: u64,
-    voice_qdisc_delta_pkts: u64,
-    default_qdisc_delta_pkts: u64,
-    cs0_idle_p50_ms: f64,
-    ef_idle_p50_ms: f64,
-    cs0_loaded_p50_ms: f64,
-    ef_loaded_p50_ms: f64,
-) -> DscpVerification {
-    let cs0_delta_ms = round1((cs0_loaded_p50_ms - cs0_idle_p50_ms).max(0.0));
-    let ef_delta_ms = if ef_loaded_p50_ms > 0.0 {
-        round1((ef_loaded_p50_ms - ef_idle_p50_ms).max(0.0))
+#[derive(Debug, Clone)]
+pub struct DscpInputs {
+    pub enabled: bool,
+    pub qos_consumer: QosConsumer,
+    pub nft_applied: bool,
+    pub nft_tagged_packets: u64,
+    pub cs1_nft_tagged_packets: u64,
+    pub voice_qdisc_delta_pkts: u64,
+    pub default_qdisc_delta_pkts: u64,
+    pub bulk_qdisc_delta_pkts: u64,
+    pub cs0_idle_p50_ms: f64,
+    pub ef_idle_p50_ms: f64,
+    pub cs1_idle_p50_ms: Option<f64>,
+    pub cs0_loaded_p50_ms: f64,
+    pub ef_loaded_p50_ms: f64,
+    pub cs1_loaded_p50_ms: Option<f64>,
+}
+
+fn delta_cmp_op(a: f64, b: f64) -> &'static str {
+    if (a - b).abs() < 0.05 {
+        "≈"
+    } else if a < b {
+        "<"
+    } else {
+        ">"
+    }
+}
+
+pub fn compute_dscp_verification(input: DscpInputs) -> DscpVerification {
+    let cs0_delta_ms = round1((input.cs0_loaded_p50_ms - input.cs0_idle_p50_ms).max(0.0));
+    let ef_delta_ms = if input.ef_loaded_p50_ms > 0.0 {
+        round1((input.ef_loaded_p50_ms - input.ef_idle_p50_ms).max(0.0))
     } else {
         0.0
     };
-    let benefit_ms = if ef_loaded_p50_ms > 0.0 && cs0_loaded_p50_ms > 0.0 {
+    let cs1_loaded_p50_ms = input
+        .cs1_loaded_p50_ms
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(round1);
+    let cs1_delta_ms = cs1_loaded_p50_ms.map(|loaded| {
+        let base = input.cs1_idle_p50_ms.unwrap_or(input.cs0_idle_p50_ms);
+        round1((loaded - base).max(0.0))
+    });
+    let benefit_ms = if input.ef_loaded_p50_ms > 0.0 && input.cs0_loaded_p50_ms > 0.0 {
         round1(cs0_delta_ms - ef_delta_ms)
     } else {
         0.0
     };
 
-    let (status, summary) = if !enabled {
+    let (status, summary) = if !input.enabled {
         (
             "disabled".to_string(),
             "DSCP EF 优先队列探针已关闭".to_string(),
         )
-    } else if !nft_applied {
-        let msg = if qos_consumer.wan_iface.is_empty() {
+    } else if !input.nft_applied {
+        let msg = if input.qos_consumer.wan_iface.is_empty() {
             "未检测到 WAN 默认路由接口或缺少 nft 权限，无法执行内核 DSCP EF 验证".to_string()
         } else {
             format!(
                 "未能在 {} 上挂载 nft DSCP EF 探针规则（需要 nftables 权限）",
-                qos_consumer.wan_iface
+                input.qos_consumer.wan_iface
             )
         };
         ("unavailable".to_string(), msg)
-    } else if nft_tagged_packets == 0 {
+    } else if input.nft_tagged_packets == 0 && input.cs1_nft_tagged_packets == 0 {
         (
             "bypassed_wan".to_string(),
             format!(
                 "EF 探针未经过 {}（nft 命中 0 包，可能走了代理出口）",
-                qos_consumer.wan_iface
+                input.qos_consumer.wan_iface
             ),
         )
-    } else if !qos_consumer.active {
-        (
-            "tagged_no_qos".to_string(),
+    } else if !input.qos_consumer.active {
+        let msg = if input.cs1_nft_tagged_packets > 0 {
+            format!(
+                "已打标（EF {} / CS1 {} 包）但未检测到活跃 diffserv 队列（{}）",
+                input.nft_tagged_packets, input.cs1_nft_tagged_packets, input.qos_consumer.detail
+            )
+        } else {
             format!(
                 "已打 EF 标（{} 包）但未检测到活跃 diffserv 队列（{}）",
-                nft_tagged_packets, qos_consumer.detail
-            ),
-        )
-    } else if qos_consumer.kind == "qosmate" {
+                input.nft_tagged_packets, input.qos_consumer.detail
+            )
+        };
+        ("tagged_no_qos".to_string(), msg)
+    } else if let Some(cs1_d) = cs1_delta_ms {
+        let op1 = delta_cmp_op(ef_delta_ms, cs0_delta_ms);
+        let op2 = delta_cmp_op(cs0_delta_ms, cs1_d);
+        let target = if input.qos_consumer.kind == "qosmate" {
+            "QoSmate 1:11/1:13/1:15"
+        } else {
+            input.qos_consumer.detail.as_str()
+        };
         (
             "verified".to_string(),
             format!(
-                "DSCP EF 已命中 QoSmate 1:11 优先队列（EF +{:.1}ms vs CS0 +{:.1}ms）",
-                ef_delta_ms, cs0_delta_ms
+                "DSCP 三轨实证 · EF +{ef_delta_ms:.1}ms {op1} CS0 +{cs0_delta_ms:.1}ms {op2} CS1 +{cs1_d:.1}ms · 命中 {target}"
+            ),
+        )
+    } else if input.qos_consumer.kind == "qosmate" {
+        (
+            "verified".to_string(),
+            format!(
+                "DSCP EF 已命中 QoSmate 1:11 优先队列（EF +{ef_delta_ms:.1}ms vs CS0 +{cs0_delta_ms:.1}ms）"
             ),
         )
     } else {
         (
             "verified".to_string(),
             format!(
-                "DSCP EF 已命中 {} 优先队列（EF +{:.1}ms vs CS0 +{:.1}ms）",
-                qos_consumer.detail, ef_delta_ms, cs0_delta_ms
+                "DSCP EF 已命中 {} 优先队列（EF +{ef_delta_ms:.1}ms vs CS0 +{cs0_delta_ms:.1}ms）",
+                input.qos_consumer.detail
             ),
         )
     };
 
     DscpVerification {
-        enabled,
-        qos_consumer,
-        nft_applied,
-        nft_tagged_packets,
-        voice_qdisc_delta_pkts,
-        default_qdisc_delta_pkts,
-        cs0_loaded_p50_ms: round1(cs0_loaded_p50_ms),
-        ef_loaded_p50_ms: round1(ef_loaded_p50_ms),
+        enabled: input.enabled,
+        qos_consumer: input.qos_consumer,
+        nft_applied: input.nft_applied,
+        nft_tagged_packets: input.nft_tagged_packets,
+        cs1_nft_tagged_packets: input.cs1_nft_tagged_packets,
+        voice_qdisc_delta_pkts: input.voice_qdisc_delta_pkts,
+        default_qdisc_delta_pkts: input.default_qdisc_delta_pkts,
+        bulk_qdisc_delta_pkts: input.bulk_qdisc_delta_pkts,
+        cs0_loaded_p50_ms: round1(input.cs0_loaded_p50_ms),
+        ef_loaded_p50_ms: round1(input.ef_loaded_p50_ms),
+        cs1_loaded_p50_ms,
         cs0_delta_ms,
         ef_delta_ms,
+        cs1_delta_ms,
         benefit_ms,
         status,
         summary,
@@ -707,13 +873,15 @@ pub fn compute_scenario_scores(
     idle: &LatencyStats,
     dl: &PhaseMetrics,
     ul: &PhaseMetrics,
+    bidir: Option<&BidirMetrics>,
     worst_delta: f64,
 ) -> ScenarioScores {
     let dl_ok = dl.status == "ok";
     let ul_ok = ul.status == "ok";
+    let bidir_ok = bidir.is_some_and(|b| b.status == "ok");
     let ul_skipped = !ul_ok;
 
-    if !dl_ok && !ul_ok {
+    if !dl_ok && !ul_ok && !bidir_ok {
         let mk_fail = |label: &str| ScenarioGrade {
             pass: false,
             level: "fail".to_string(),
@@ -737,6 +905,10 @@ pub fn compute_scenario_scores(
     if ul_ok {
         worst_jitter = worst_jitter.max(ul.latency.jitter_ms);
         worst_loss = worst_loss.max(ul.latency.loss_pct);
+    }
+    if let Some(b) = bidir.filter(|b| b.status == "ok") {
+        worst_jitter = worst_jitter.max(b.latency.jitter_ms);
+        worst_loss = worst_loss.max(b.latency.loss_pct);
     }
     let idle_p50 = idle.p50_ms;
     let dl_mbps = if dl_ok { dl.mbps_avg } else { 0.0 };
@@ -840,13 +1012,15 @@ pub fn compute_scenario_scores(
 pub fn build_advice(
     dl: &PhaseMetrics,
     ul: &PhaseMetrics,
+    bidir: Option<&BidirMetrics>,
     saturation_warning: bool,
     ref_dl: Option<f64>,
     ref_ul: Option<f64>,
     dscp: &DscpVerification,
 ) -> Vec<String> {
     let mut advice = Vec::new();
-    if dl.status != "ok" && ul.status != "ok" {
+    let bidir_ok = bidir.is_some_and(|b| b.status == "ok");
+    if dl.status != "ok" && ul.status != "ok" && !bidir_ok {
         advice.push("下载与上传阶段均未完成有效压测，请检查网络连通性或更换测速源后重试。".to_string());
         return advice;
     }
@@ -877,7 +1051,14 @@ pub fn build_advice(
             dl.delta_ms, hint
         ));
     }
-    if dl.status == "ok" && dl.delta_ms <= 15.0 && ul.status == "ok" && ul.delta_ms <= 15.0 {
+    if let Some(b) = bidir.filter(|b| b.status == "ok" && b.delta_ms > 30.0) {
+        advice.push(format!(
+            "RRUL 双向并发满载延迟偏高 (+{:.1} ms)：并发上下行时 ACK 争抢上行队列，建议确认 CAKE ack-filter 或适度下调上行整形 5%。",
+            b.delta_ms
+        ));
+    }
+    let bidir_clean = bidir.is_none_or(|b| b.status != "ok" || b.delta_ms <= 15.0);
+    if dl.status == "ok" && dl.delta_ms <= 15.0 && ul.status == "ok" && ul.delta_ms <= 15.0 && bidir_clean {
         advice.push("双向队列控制良好（Δ ≤ 15 ms），当前 QoSmate / SQM 整形参数无需下调。".to_string());
     } else if dl.status == "ok" && dl.delta_ms <= 15.0 && ul.status != "ok" {
         advice.push(
@@ -897,14 +1078,23 @@ pub fn build_advice(
         }
         "tagged_no_qos" => {
             advice.push(
-                "内核已为探针打标 DSCP EF，但 WAN 侧未检测到活跃 diffserv 队列：建议启用 QoSmate 或 SQM CAKE (diffserv4) 以保护实时语音与游戏流量。".to_string(),
+                "内核已为探针打标 DSCP，但 WAN 侧未检测到活跃 diffserv 队列：建议启用 QoSmate 或 SQM CAKE (diffserv4) 以保护实时语音与游戏流量。".to_string(),
             );
         }
-        "verified" if dscp.benefit_ms >= 5.0 => {
-            advice.push(format!(
-                "DSCP EF 优先队列生效：满载时 EF 仅膨胀 +{:.1} ms（比 CS0 低 {:.1} ms），实时业务已获隔离保护。",
-                dscp.ef_delta_ms, dscp.benefit_ms
-            ));
+        "verified" => {
+            if let Some(cs1_d) = dscp.cs1_delta_ms {
+                if cs1_d > dscp.ef_delta_ms + 5.0 {
+                    advice.push(format!(
+                        "DSCP 三轨隔离生效：满载时 EF (+{:.1} ms) 与 CS0 (+{:.1} ms) 明显优于 CS1 Bulk (+{:.1} ms)，多级队列优先级有效。",
+                        dscp.ef_delta_ms, dscp.cs0_delta_ms, cs1_d
+                    ));
+                }
+            } else if dscp.benefit_ms >= 5.0 {
+                advice.push(format!(
+                    "DSCP EF 优先队列生效：满载时 EF 仅膨胀 +{:.1} ms（比 CS0 低 {:.1} ms），实时业务已获隔离保护。",
+                    dscp.ef_delta_ms, dscp.benefit_ms
+                ));
+            }
         }
         _ => {}
     }
@@ -912,16 +1102,26 @@ pub fn build_advice(
     advice
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ProbeSample {
+    cs0: Option<f64>,
+    ef: Option<f64>,
+    cs1: Option<f64>,
+}
+
 struct LoadPhaseTracker {
     all_rtts: Vec<f64>,
     all_ef_rtts: Vec<f64>,
+    all_cs1_rtts: Vec<f64>,
     all_attempted: u32,
     all_lost: u32,
     steady_rtts: Vec<f64>,
     steady_ef_rtts: Vec<f64>,
+    steady_cs1_rtts: Vec<f64>,
     steady_attempted: u32,
     steady_lost: u32,
     steady_base_bytes: Option<u64>,
+    steady_base_bytes_b: Option<u64>,
     steady_base_ts: Option<Instant>,
 }
 
@@ -930,13 +1130,16 @@ impl LoadPhaseTracker {
         Self {
             all_rtts: Vec::new(),
             all_ef_rtts: Vec::new(),
+            all_cs1_rtts: Vec::new(),
             all_attempted: 0,
             all_lost: 0,
             steady_rtts: Vec::new(),
             steady_ef_rtts: Vec::new(),
+            steady_cs1_rtts: Vec::new(),
             steady_attempted: 0,
             steady_lost: 0,
             steady_base_bytes: None,
+            steady_base_bytes_b: None,
             steady_base_ts: None,
         }
     }
@@ -945,35 +1148,52 @@ impl LoadPhaseTracker {
         &mut self,
         is_warmup: bool,
         prev_bytes: u64,
+        prev_bytes_b: u64,
         prev_ts: Instant,
-        rtt: Option<f64>,
-        ef_rtt: Option<f64>,
+        sample: ProbeSample,
     ) {
         if !is_warmup && self.steady_base_ts.is_none() {
             self.steady_base_bytes = Some(prev_bytes);
+            self.steady_base_bytes_b = Some(prev_bytes_b);
             self.steady_base_ts = Some(prev_ts);
         }
         self.all_attempted += 1;
-        match rtt {
+        match sample.cs0 {
             Some(ms) => self.all_rtts.push(ms),
             None => self.all_lost += 1,
         }
-        if let Some(ms) = ef_rtt {
+        if let Some(ms) = sample.ef {
             self.all_ef_rtts.push(ms);
+        }
+        if let Some(ms) = sample.cs1 {
+            self.all_cs1_rtts.push(ms);
         }
         if !is_warmup {
             self.steady_attempted += 1;
-            match rtt {
+            match sample.cs0 {
                 Some(ms) => self.steady_rtts.push(ms),
                 None => self.steady_lost += 1,
             }
-            if let Some(ms) = ef_rtt {
+            if let Some(ms) = sample.ef {
                 self.steady_ef_rtts.push(ms);
+            }
+            if let Some(ms) = sample.cs1 {
+                self.steady_cs1_rtts.push(ms);
             }
         }
     }
 
-    fn finalize_latency(&self) -> (LatencyStats, Option<f64>, bool) {
+    fn finalize_track_p50(steady: &[f64], all: &[f64]) -> Option<f64> {
+        if steady.len() >= 3 {
+            Some(compute_latency_stats(steady).p50_ms)
+        } else if !all.is_empty() {
+            Some(compute_latency_stats(all).p50_ms)
+        } else {
+            None
+        }
+    }
+
+    fn finalize_latency(&self) -> (LatencyStats, Option<f64>, Option<f64>, bool) {
         let use_steady = self.steady_rtts.len() >= 3;
         let lat = if use_steady {
             compute_latency_stats_with_loss(
@@ -984,14 +1204,28 @@ impl LoadPhaseTracker {
         } else {
             compute_latency_stats_with_loss(&self.all_rtts, self.all_attempted, self.all_lost)
         };
-        let ef_p50 = if self.steady_ef_rtts.len() >= 3 {
-            Some(compute_latency_stats(&self.steady_ef_rtts).p50_ms)
-        } else if !self.all_ef_rtts.is_empty() {
-            Some(compute_latency_stats(&self.all_ef_rtts).p50_ms)
-        } else {
-            None
-        };
-        (lat, ef_p50, use_steady)
+        let ef_p50 = Self::finalize_track_p50(&self.steady_ef_rtts, &self.all_ef_rtts);
+        let cs1_p50 = Self::finalize_track_p50(&self.steady_cs1_rtts, &self.all_cs1_rtts);
+        (lat, ef_p50, cs1_p50, use_steady)
+    }
+
+    fn finalize_avg_mbps_from(
+        base_bytes: Option<u64>,
+        base_ts: Option<Instant>,
+        use_steady: bool,
+        total_b: u64,
+        dur_ms: u64,
+        phase_end: Instant,
+    ) -> f64 {
+        let overall = (total_b as f64 * 8.0) / ((dur_ms as f64 / 1000.0) * 1_000_000.0);
+        if let (true, Some(base_b), Some(bts)) = (use_steady, base_bytes, base_ts) {
+            let steady_b = total_b.saturating_sub(base_b);
+            let steady_s = phase_end.saturating_duration_since(bts).as_secs_f64();
+            if steady_b > 0 && steady_s > 0.05 {
+                return (steady_b as f64 * 8.0) / (steady_s * 1_000_000.0);
+            }
+        }
+        overall
     }
 
     fn finalize_avg_mbps(
@@ -1001,79 +1235,150 @@ impl LoadPhaseTracker {
         dur_ms: u64,
         phase_end: Instant,
     ) -> f64 {
-        let overall = (total_b as f64 * 8.0) / ((dur_ms as f64 / 1000.0) * 1_000_000.0);
-        if use_steady {
-            if let (Some(base_b), Some(base_ts)) = (self.steady_base_bytes, self.steady_base_ts) {
-                let steady_b = total_b.saturating_sub(base_b);
-                let steady_s = phase_end.saturating_duration_since(base_ts).as_secs_f64();
-                if steady_b > 0 && steady_s > 0.05 {
-                    return (steady_b as f64 * 8.0) / (steady_s * 1_000_000.0);
-                }
-            }
-        }
-        overall
+        Self::finalize_avg_mbps_from(
+            self.steady_base_bytes,
+            self.steady_base_ts,
+            use_steady,
+            total_b,
+            dur_ms,
+            phase_end,
+        )
+    }
+
+    fn finalize_avg_mbps_b(
+        &self,
+        use_steady: bool,
+        total_b: u64,
+        dur_ms: u64,
+        phase_end: Instant,
+    ) -> f64 {
+        Self::finalize_avg_mbps_from(
+            self.steady_base_bytes_b,
+            self.steady_base_ts,
+            use_steady,
+            total_b,
+            dur_ms,
+            phase_end,
+        )
     }
 }
 
-fn measure_dual_probe(
+fn measure_probes(
     probe: &mut ProbeClient,
     probe_ef: &mut Option<ProbeClient>,
+    probe_cs1: &mut Option<ProbeClient>,
     timeout: Duration,
-) -> (Option<f64>, Option<f64>) {
-    if let Some(ef_client) = probe_ef.as_mut() {
-        thread::scope(|s| {
-            let ef_handle = s.spawn(|| ef_client.measure_rtt_ms(timeout).ok());
-            let cs0 = probe.measure_rtt_ms(timeout).ok();
-            let ef = ef_handle.join().unwrap_or(None);
-            (cs0, ef)
-        })
-    } else {
-        (probe.measure_rtt_ms(timeout).ok(), None)
+) -> ProbeSample {
+    if probe_ef.is_none() && probe_cs1.is_none() {
+        return ProbeSample {
+            cs0: probe.measure_rtt_ms(timeout).ok(),
+            ef: None,
+            cs1: None,
+        };
+    }
+    thread::scope(|s| {
+        let ef_handle = probe_ef
+            .as_mut()
+            .map(|c| s.spawn(|| c.measure_rtt_ms(timeout).ok()));
+        let cs1_handle = probe_cs1
+            .as_mut()
+            .map(|c| s.spawn(|| c.measure_rtt_ms(timeout).ok()));
+        let cs0 = probe.measure_rtt_ms(timeout).ok();
+        let ef = ef_handle.and_then(|h| h.join().unwrap_or(None));
+        let cs1 = cs1_handle.and_then(|h| h.join().unwrap_or(None));
+        ProbeSample { cs0, ef, cs1 }
+    })
+}
+
+struct DscpSession {
+    wan_iface: Option<String>,
+    guard: Option<DscpTagGuard>,
+    nft_applied: bool,
+    nft_attach_attempted: bool,
+    ef_tagged_acc: u64,
+    cs1_tagged_acc: u64,
+}
+
+impl DscpSession {
+    fn new(wan_iface: Option<String>) -> Self {
+        Self {
+            wan_iface,
+            guard: None,
+            nft_applied: false,
+            nft_attach_attempted: false,
+            ef_tagged_acc: 0,
+            cs1_tagged_acc: 0,
+        }
+    }
+
+    fn sync(&mut self, probe_ef: &Option<ProbeClient>, probe_cs1: &Option<ProbeClient>) {
+        let (Some(ef_client), Some(wan)) = (probe_ef.as_ref(), self.wan_iface.as_deref()) else {
+            return;
+        };
+        let (Some(ef_local), Some(ef_peer)) = (ef_client.local_addr(), ef_client.peer_addr())
+        else {
+            return;
+        };
+        let cs1_tuple = probe_cs1
+            .as_ref()
+            .and_then(|c| Some((c.peer_addr()?, c.local_addr()?.port())));
+
+        if !self.nft_attach_attempted {
+            self.nft_attach_attempted = true;
+            if let Ok(guard) = DscpTagGuard::attach_probes(wan, ef_peer, ef_local.port(), cs1_tuple)
+            {
+                self.guard = Some(guard);
+                self.nft_applied = true;
+            }
+            return;
+        }
+        if !self.nft_applied {
+            return;
+        }
+        let matches = self
+            .guard
+            .as_ref()
+            .is_some_and(|g| g.matches_probes(ef_peer, ef_local.port(), cs1_tuple));
+        if !matches {
+            if let Some(old) = self.guard.take() {
+                let (ef_p, cs1_p) = old.read_tagged_packets();
+                self.ef_tagged_acc = self.ef_tagged_acc.saturating_add(ef_p);
+                self.cs1_tagged_acc = self.cs1_tagged_acc.saturating_add(cs1_p);
+                drop(old);
+            }
+            if let Ok(guard) = DscpTagGuard::attach_probes(wan, ef_peer, ef_local.port(), cs1_tuple)
+            {
+                self.guard = Some(guard);
+            }
+        }
+    }
+
+    fn finish(mut self) -> (bool, u64, u64) {
+        if let Some(guard) = self.guard.take() {
+            let (ef_p, cs1_p) = guard.read_tagged_packets();
+            self.ef_tagged_acc = self.ef_tagged_acc.saturating_add(ef_p);
+            self.cs1_tagged_acc = self.cs1_tagged_acc.saturating_add(cs1_p);
+            drop(guard);
+        }
+        (self.nft_applied, self.ef_tagged_acc, self.cs1_tagged_acc)
     }
 }
 
-fn sync_dscp_guard(
-    probe_ef: &Option<ProbeClient>,
-    wan_iface: &Option<String>,
-    dscp_guard: &mut Option<DscpTagGuard>,
-    nft_applied: &mut bool,
-    nft_attach_attempted: &mut bool,
-    nft_tagged_acc: &mut u64,
-) {
-    let (Some(ef_client), Some(wan)) = (probe_ef.as_ref(), wan_iface.as_deref()) else {
-        return;
-    };
-    let (Some(local), Some(peer)) = (ef_client.local_addr(), ef_client.peer_addr()) else {
-        return;
-    };
-    if !*nft_attach_attempted {
-        *nft_attach_attempted = true;
-        if let Ok(guard) = DscpTagGuard::attach_ef_probe(wan, peer, local.port()) {
-            *dscp_guard = Some(guard);
-            *nft_applied = true;
-        }
-        return;
-    }
-    if !*nft_applied {
-        return;
-    }
-    let matches_current = dscp_guard
-        .as_ref()
-        .map(|g| g.peer() == peer && g.local_port() == local.port())
-        .unwrap_or(false);
-    if !matches_current {
-        if let Some(old) = dscp_guard.take() {
-            *nft_tagged_acc = nft_tagged_acc.saturating_add(old.read_tagged_packets());
-            drop(old);
-        }
-        if let Ok(guard) = DscpTagGuard::attach_ef_probe(wan, peer, local.port()) {
-            *dscp_guard = Some(guard);
-        }
-    }
+#[derive(Default)]
+struct LivePatch {
+    rtt: Option<f64>,
+    ef_rtt: Option<f64>,
+    cs1_rtt: Option<f64>,
+    mbps: f64,
+    idle: Option<LatencyStats>,
+    download: Option<PhaseMetrics>,
+    upload: Option<PhaseMetrics>,
+    bidirectional: Option<BidirMetrics>,
+    point: Option<TimelinePoint>,
 }
 
-/// Execute the full 3-phase asynchronous bufferbloat benchmark on the calling thread,
-/// streaming live updates into `live` and aborting promptly whenever `cancel` is set.
+/// Execute the full asynchronous bufferbloat benchmark (`standard`: 3 phases, `rrul`: 4 phases)
+/// on the calling thread, streaming live updates into `live` and aborting promptly on `cancel`.
 #[allow(clippy::too_many_arguments)]
 pub fn execute_benchmark(
     job_id: String,
@@ -1103,11 +1408,16 @@ pub fn execute_benchmark(
         )
     };
 
+    let effective_mode = cfg.normalized_mode();
+    let is_rrul = effective_mode == MODE_RRUL;
+    let run_bidir = is_rrul && timing.bidir_ms > 0 && dl_url.is_some() && ul_url.is_some();
+
     let run_start = Instant::now();
     let total_plan_ms = timing
         .idle_ms
-        .saturating_add(timing.dl_ms)
+        .saturating_add(if dl_url.is_some() { timing.dl_ms } else { 0 })
         .saturating_add(if ul_url.is_some() { timing.ul_ms } else { 0 })
+        .saturating_add(if run_bidir { timing.bidir_ms } else { 0 })
         .max(1);
     let interval = Duration::from_millis(timing.probe_interval_ms.clamp(25, 1000));
     let workers = timing.concurrency.clamp(1, 8) as usize;
@@ -1116,12 +1426,17 @@ pub fn execute_benchmark(
 
     let mut probe = ProbeClient::new(probe_url.clone());
     let mut probe_ef = if cfg.dscp_probe_enabled {
+        Some(ProbeClient::new(probe_url.clone()))
+    } else {
+        None
+    };
+    let mut probe_cs1 = if cfg.dscp_probe_enabled && is_rrul {
         Some(ProbeClient::new(probe_url))
     } else {
         None
     };
 
-    // Prepare kernel-verified DSCP EF probe if enabled and WAN interface is detectable.
+    // Prepare kernel-verified DSCP probes (`EF`, and `CS1` in RRUL mode) when WAN is detectable.
     let wan_iface = if cfg.dscp_probe_enabled {
         detect_wan_iface()
     } else {
@@ -1136,95 +1451,92 @@ pub fn execute_benchmark(
             detail: "未检测到 diffserv QoS 队列".to_string(),
         },
     };
-    let mut dscp_guard: Option<DscpTagGuard> = None;
-    let mut nft_applied = false;
-    let mut nft_attach_attempted = false;
-    let mut nft_tagged_acc = 0u64;
+    let mut dscp_session = DscpSession::new(wan_iface.clone());
 
     if let Some(ref mut ef_client) = probe_ef {
         let _ = ef_client.connect(probe_timeout);
     }
-    sync_dscp_guard(
-        &probe_ef,
-        &wan_iface,
-        &mut dscp_guard,
-        &mut nft_applied,
-        &mut nft_attach_attempted,
-        &mut nft_tagged_acc,
-    );
+    if let Some(ref mut cs1_client) = probe_cs1 {
+        let _ = cs1_client.connect(probe_timeout);
+    }
+    dscp_session.sync(&probe_ef, &probe_cs1);
 
-    let mut timeline: Vec<TimelinePoint> = Vec::with_capacity(128);
+    let mut timeline: Vec<TimelinePoint> = Vec::with_capacity(256);
 
-    // Helper closure to update live snapshot safely.
-    let update_live = |phase: &str,
-                       rtt: Option<f64>,
-                       ef_rtt: Option<f64>,
-                       mbps: f64,
-                       idle_s: Option<LatencyStats>,
-                       dl_s: Option<PhaseMetrics>,
-                       ul_s: Option<PhaseMetrics>,
-                       pt: Option<TimelinePoint>| {
+    let update_live = |phase: &str, patch: LivePatch| {
         let elapsed = run_start.elapsed().as_millis() as u64;
         let pct = ((elapsed.saturating_mul(100)) / total_plan_ms).min(99) as u8;
         let mut g = live.lock().unwrap_or_else(|e| e.into_inner());
         g.phase = phase.to_string();
         g.progress_pct = pct;
         g.elapsed_ms = elapsed;
-        g.current_rtt_ms = rtt.map(round1);
-        g.current_ef_rtt_ms = ef_rtt.map(round1);
-        g.current_mbps = round1(mbps);
-        if let Some(i) = idle_s {
+        g.current_rtt_ms = patch.rtt.map(round1);
+        g.current_ef_rtt_ms = patch.ef_rtt.map(round1);
+        g.current_cs1_rtt_ms = patch.cs1_rtt.map(round1);
+        g.current_mbps = round1(patch.mbps);
+        if let Some(i) = patch.idle {
             g.idle = Some(i);
         }
-        if let Some(d) = dl_s {
+        if let Some(d) = patch.download {
             g.download = Some(d);
         }
-        if let Some(u) = ul_s {
+        if let Some(u) = patch.upload {
             g.upload = Some(u);
         }
-        if let Some(p) = pt {
+        if let Some(b) = patch.bidirectional {
+            g.bidirectional = Some(b);
+        }
+        if let Some(p) = patch.point {
             g.samples.push(p);
         }
     };
 
     // -------------------------------------------------------------------------
-    // Phase 1: Idle baseline (default 3s, 200ms probe cadence)
+    // Phase 1: Idle baseline (5s, 200ms probe cadence)
     // -------------------------------------------------------------------------
-    update_live("idle", None, None, 0.0, None, None, None, None);
+    update_live("idle", LivePatch::default());
     let mut idle_rtts: Vec<f64> = Vec::new();
     let mut idle_ef_rtts: Vec<f64> = Vec::new();
+    let mut idle_cs1_rtts: Vec<f64> = Vec::new();
     let mut idle_attempted = 0u32;
     let mut idle_lost = 0u32;
     let idle_deadline = Instant::now() + Duration::from_millis(timing.idle_ms);
     while !cancel.load(Ordering::Acquire) && Instant::now() < idle_deadline {
         let tick_start = Instant::now();
-        let (rtt, ef_rtt) = measure_dual_probe(&mut probe, &mut probe_ef, probe_timeout);
-        sync_dscp_guard(
-            &probe_ef,
-            &wan_iface,
-            &mut dscp_guard,
-            &mut nft_applied,
-            &mut nft_attach_attempted,
-            &mut nft_tagged_acc,
-        );
+        let sample = measure_probes(&mut probe, &mut probe_ef, &mut probe_cs1, probe_timeout);
+        dscp_session.sync(&probe_ef, &probe_cs1);
         idle_attempted += 1;
-        match rtt {
+        match sample.cs0 {
             Some(ms) => idle_rtts.push(ms),
             None => idle_lost += 1,
         }
-        if let Some(ms) = ef_rtt {
+        if let Some(ms) = sample.ef {
             idle_ef_rtts.push(ms);
+        }
+        if let Some(ms) = sample.cs1 {
+            idle_cs1_rtts.push(ms);
         }
         let pt = TimelinePoint {
             t_ms: run_start.elapsed().as_millis() as u64,
             phase: "idle".to_string(),
-            rtt_ms: rtt.map(round1),
-            ef_rtt_ms: ef_rtt.map(round1),
+            rtt_ms: sample.cs0.map(round1),
+            ef_rtt_ms: sample.ef.map(round1),
+            cs1_rtt_ms: sample.cs1.map(round1),
             mbps: 0.0,
+            ul_mbps: None,
             warmup: false,
         };
         timeline.push(pt.clone());
-        update_live("idle", rtt, ef_rtt, 0.0, None, None, None, Some(pt));
+        update_live(
+            "idle",
+            LivePatch {
+                rtt: sample.cs0,
+                ef_rtt: sample.ef,
+                cs1_rtt: sample.cs1,
+                point: Some(pt),
+                ..LivePatch::default()
+            },
+        );
         if let Some(rem) = interval.checked_sub(tick_start.elapsed()) {
             sleep_interruptible(rem, &cancel, idle_deadline);
         }
@@ -1241,29 +1553,30 @@ pub fn execute_benchmark(
     } else {
         compute_latency_stats(&idle_ef_rtts).p50_ms
     };
+    let cs1_idle_p50 = if idle_cs1_rtts.is_empty() {
+        None
+    } else {
+        Some(compute_latency_stats(&idle_cs1_rtts).p50_ms)
+    };
     let rpm_idle = compute_rpm(idle_stats.avg_ms);
     update_live(
         "idle",
-        Some(idle_stats.p50_ms),
-        if idle_ef_rtts.is_empty() {
-            None
-        } else {
-            Some(ef_idle_p50)
+        LivePatch {
+            rtt: Some(idle_stats.p50_ms),
+            ef_rtt: (!idle_ef_rtts.is_empty()).then_some(ef_idle_p50),
+            cs1_rtt: cs1_idle_p50,
+            idle: Some(idle_stats.clone()),
+            ..LivePatch::default()
         },
-        0.0,
-        Some(idle_stats.clone()),
-        None,
-        None,
-        None,
     );
 
     // Snapshot WAN qdisc counters immediately before load phases begin.
     let qdisc_before = wan_iface.as_deref().and_then(read_qdisc_snapshot);
 
     // -------------------------------------------------------------------------
-    // Phase 2: Download load (default 8s, 4 concurrent GET workers + 200ms probe)
+    // Phase 2: Download load (15s standard / 12s rrul)
     // -------------------------------------------------------------------------
-    let (dl_metrics, dl_ef_p50) = if let Some(url) = dl_url {
+    let (dl_metrics, dl_ef_p50, dl_cs1_p50) = if let Some(ref url) = dl_url {
         let phase_start = Instant::now();
         let phase_deadline = phase_start + Duration::from_millis(timing.dl_ms);
         let byte_cap = cfg.dl_max_mb.clamp(16, 4096) * 1024 * 1024;
@@ -1279,12 +1592,13 @@ pub fn execute_benchmark(
             let gc = Arc::clone(&cancel);
             let errs = Arc::clone(&worker_errs);
             handles.push(thread::spawn(move || {
-                // Combined cancel flag bridge: stop if either global cancel or phase deadline fires.
                 let res = run_download_worker(&u, phase_deadline, byte_cap, &bc, &gc);
-                if let Err(e) = res {
-                    if !pc.load(Ordering::Acquire) && !gc.load(Ordering::Acquire) {
-                        errs.lock().unwrap_or_else(|x| x.into_inner()).push(e);
-                    }
+                if let (Err(e), false, false) = (
+                    res,
+                    pc.load(Ordering::Acquire),
+                    gc.load(Ordering::Acquire),
+                ) {
+                    errs.lock().unwrap_or_else(|x| x.into_inner()).push(e);
                 }
             }));
         }
@@ -1297,16 +1611,9 @@ pub fn execute_benchmark(
         while !cancel.load(Ordering::Acquire) && Instant::now() < phase_deadline {
             let tick_start = Instant::now();
             let is_warmup = warmup_ms > 0 && (phase_start.elapsed().as_millis() as u64) < warmup_ms;
-            let (rtt, ef_rtt) = measure_dual_probe(&mut probe, &mut probe_ef, probe_timeout);
-            sync_dscp_guard(
-                &probe_ef,
-                &wan_iface,
-                &mut dscp_guard,
-                &mut nft_applied,
-                &mut nft_attach_attempted,
-                &mut nft_tagged_acc,
-            );
-            tracker.record_tick(is_warmup, prev_bytes, prev_ts, rtt, ef_rtt);
+            let sample = measure_probes(&mut probe, &mut probe_ef, &mut probe_cs1, probe_timeout);
+            dscp_session.sync(&probe_ef, &probe_cs1);
+            tracker.record_tick(is_warmup, prev_bytes, 0, prev_ts, sample);
 
             let now_ts = Instant::now();
             let cur_bytes = bytes_counter.load(Ordering::Relaxed);
@@ -1325,13 +1632,25 @@ pub fn execute_benchmark(
             let pt = TimelinePoint {
                 t_ms: run_start.elapsed().as_millis() as u64,
                 phase: "download".to_string(),
-                rtt_ms: rtt.map(round1),
-                ef_rtt_ms: ef_rtt.map(round1),
+                rtt_ms: sample.cs0.map(round1),
+                ef_rtt_ms: sample.ef.map(round1),
+                cs1_rtt_ms: sample.cs1.map(round1),
                 mbps: round1(inst_mbps),
+                ul_mbps: None,
                 warmup: is_warmup,
             };
             timeline.push(pt.clone());
-            update_live("download", rtt, ef_rtt, inst_mbps, None, None, None, Some(pt));
+            update_live(
+                "download",
+                LivePatch {
+                    rtt: sample.cs0,
+                    ef_rtt: sample.ef,
+                    cs1_rtt: sample.cs1,
+                    mbps: inst_mbps,
+                    point: Some(pt),
+                    ..LivePatch::default()
+                },
+            );
 
             if let Some(rem) = interval.checked_sub(tick_start.elapsed()) {
                 sleep_interruptible(rem, &cancel, phase_deadline);
@@ -1348,7 +1667,7 @@ pub fn execute_benchmark(
         let phase_end = Instant::now();
         let dur_ms = phase_end.saturating_duration_since(phase_start).as_millis().max(1) as u64;
         let total_b = bytes_counter.load(Ordering::Relaxed);
-        let (lat, ef_p50, use_steady) = tracker.finalize_latency();
+        let (lat, ef_p50, cs1_p50, use_steady) = tracker.finalize_latency();
         let metrics = if total_b == 0 || lat.samples == 0 {
             let err_msg = worker_errs
                 .lock()
@@ -1378,25 +1697,22 @@ pub fn execute_benchmark(
                 saturated: sat,
             }
         };
-        (metrics, ef_p50)
+        (metrics, ef_p50, cs1_p50)
     } else {
-        (PhaseMetrics::skipped("no_download_url"), None)
+        (PhaseMetrics::skipped("no_download_url"), None, None)
     };
     update_live(
         "download",
-        None,
-        None,
-        0.0,
-        None,
-        Some(dl_metrics.clone()),
-        None,
-        None,
+        LivePatch {
+            download: Some(dl_metrics.clone()),
+            ..LivePatch::default()
+        },
     );
 
     // -------------------------------------------------------------------------
-    // Phase 3: Upload load (default 8s, 4 concurrent POST static 64 KiB buffer)
+    // Phase 3: Upload load (15s standard / 12s rrul)
     // -------------------------------------------------------------------------
-    let (ul_metrics, ul_ef_p50) = if let Some(url) = ul_url {
+    let (ul_metrics, ul_ef_p50, ul_cs1_p50) = if let Some(ref url) = ul_url {
         let phase_start = Instant::now();
         let phase_deadline = phase_start + Duration::from_millis(timing.ul_ms);
         let byte_cap = cfg.ul_max_mb.clamp(8, 2048) * 1024 * 1024;
@@ -1413,10 +1729,12 @@ pub fn execute_benchmark(
             let errs = Arc::clone(&worker_errs);
             handles.push(thread::spawn(move || {
                 let res = run_upload_worker(&u, phase_deadline, byte_cap, &bc, &gc);
-                if let Err(e) = res {
-                    if !pc.load(Ordering::Acquire) && !gc.load(Ordering::Acquire) {
-                        errs.lock().unwrap_or_else(|x| x.into_inner()).push(e);
-                    }
+                if let (Err(e), false, false) = (
+                    res,
+                    pc.load(Ordering::Acquire),
+                    gc.load(Ordering::Acquire),
+                ) {
+                    errs.lock().unwrap_or_else(|x| x.into_inner()).push(e);
                 }
             }));
         }
@@ -1429,16 +1747,9 @@ pub fn execute_benchmark(
         while !cancel.load(Ordering::Acquire) && Instant::now() < phase_deadline {
             let tick_start = Instant::now();
             let is_warmup = warmup_ms > 0 && (phase_start.elapsed().as_millis() as u64) < warmup_ms;
-            let (rtt, ef_rtt) = measure_dual_probe(&mut probe, &mut probe_ef, probe_timeout);
-            sync_dscp_guard(
-                &probe_ef,
-                &wan_iface,
-                &mut dscp_guard,
-                &mut nft_applied,
-                &mut nft_attach_attempted,
-                &mut nft_tagged_acc,
-            );
-            tracker.record_tick(is_warmup, prev_bytes, prev_ts, rtt, ef_rtt);
+            let sample = measure_probes(&mut probe, &mut probe_ef, &mut probe_cs1, probe_timeout);
+            dscp_session.sync(&probe_ef, &probe_cs1);
+            tracker.record_tick(is_warmup, prev_bytes, 0, prev_ts, sample);
 
             let now_ts = Instant::now();
             let cur_bytes = bytes_counter.load(Ordering::Relaxed);
@@ -1457,13 +1768,25 @@ pub fn execute_benchmark(
             let pt = TimelinePoint {
                 t_ms: run_start.elapsed().as_millis() as u64,
                 phase: "upload".to_string(),
-                rtt_ms: rtt.map(round1),
-                ef_rtt_ms: ef_rtt.map(round1),
+                rtt_ms: sample.cs0.map(round1),
+                ef_rtt_ms: sample.ef.map(round1),
+                cs1_rtt_ms: sample.cs1.map(round1),
                 mbps: round1(inst_mbps),
+                ul_mbps: None,
                 warmup: is_warmup,
             };
             timeline.push(pt.clone());
-            update_live("upload", rtt, ef_rtt, inst_mbps, None, None, None, Some(pt));
+            update_live(
+                "upload",
+                LivePatch {
+                    rtt: sample.cs0,
+                    ef_rtt: sample.ef,
+                    cs1_rtt: sample.cs1,
+                    mbps: inst_mbps,
+                    point: Some(pt),
+                    ..LivePatch::default()
+                },
+            );
 
             if let Some(rem) = interval.checked_sub(tick_start.elapsed()) {
                 sleep_interruptible(rem, &cancel, phase_deadline);
@@ -1480,7 +1803,7 @@ pub fn execute_benchmark(
         let phase_end = Instant::now();
         let dur_ms = phase_end.saturating_duration_since(phase_start).as_millis().max(1) as u64;
         let total_b = bytes_counter.load(Ordering::Relaxed);
-        let (lat, ef_p50, use_steady) = tracker.finalize_latency();
+        let (lat, ef_p50, cs1_p50, use_steady) = tracker.finalize_latency();
         let errs = worker_errs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let metrics = if total_b == 0 || lat.samples == 0 {
             let reason = errs
@@ -1509,39 +1832,235 @@ pub fn execute_benchmark(
                 saturated: sat,
             }
         };
-        (metrics, ef_p50)
+        (metrics, ef_p50, cs1_p50)
     } else {
         (
             PhaseMetrics::skipped("未配置上传源（可在高级设置添加自定义上传 URL）"),
             None,
+            None,
         )
     };
-
-    // Snapshot WAN qdisc counters after load phases, read nft packet count, and drop guard immediately.
-    let qdisc_after = wan_iface.as_deref().and_then(read_qdisc_snapshot);
-    let (voice_qdisc_delta_pkts, default_qdisc_delta_pkts) = match (qdisc_before, qdisc_after) {
-        (Some(b), Some(a)) => (
-            a.voice_pkts.saturating_sub(b.voice_pkts),
-            a.default_pkts.saturating_sub(b.default_pkts),
-        ),
-        _ => (0, 0),
-    };
-    let nft_tagged_packets = if let Some(guard) = dscp_guard.take() {
-        let pkts = nft_tagged_acc.saturating_add(guard.read_tagged_packets());
-        drop(guard);
-        pkts
-    } else {
-        nft_tagged_acc
-    };
+    update_live(
+        "upload",
+        LivePatch {
+            upload: Some(ul_metrics.clone()),
+            ..LivePatch::default()
+        },
+    );
 
     // -------------------------------------------------------------------------
-    // Final Grading, DSCP Verification, 4-Scenario Matrix & Recommendations
+    // Phase 4 (RRUL mode): Simultaneous DL + UL Bidirectional saturation (10s)
+    // -------------------------------------------------------------------------
+    let (bidir_metrics, bidir_ef_p50, bidir_cs1_p50) = if is_rrul {
+        match (&dl_url, &ul_url) {
+            (Some(d_url), Some(u_url)) if timing.bidir_ms > 0 => {
+                let phase_start = Instant::now();
+                let phase_deadline = phase_start + Duration::from_millis(timing.bidir_ms);
+                let dl_cap = cfg.dl_max_mb.clamp(16, 4096) * 1024 * 1024;
+                let ul_cap = cfg.ul_max_mb.clamp(8, 2048) * 1024 * 1024;
+                let dl_bytes = Arc::new(AtomicU64::new(0));
+                let ul_bytes = Arc::new(AtomicU64::new(0));
+                let phase_cancel = Arc::new(AtomicBool::new(false));
+                let worker_errs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+                let half_workers = (workers / 2).max(2);
+                let mut handles = Vec::with_capacity(half_workers * 2);
+                for _ in 0..half_workers {
+                    let u = d_url.clone();
+                    let bc = Arc::clone(&dl_bytes);
+                    let pc = Arc::clone(&phase_cancel);
+                    let gc = Arc::clone(&cancel);
+                    let errs = Arc::clone(&worker_errs);
+                    handles.push(thread::spawn(move || {
+                        let res = run_download_worker(&u, phase_deadline, dl_cap, &bc, &gc);
+                        if let Err(e) = res {
+                            if !pc.load(Ordering::Acquire) && !gc.load(Ordering::Acquire) {
+                                errs.lock().unwrap_or_else(|x| x.into_inner()).push(e);
+                            }
+                        }
+                    }));
+                }
+                for _ in 0..half_workers {
+                    let u = u_url.clone();
+                    let bc = Arc::clone(&ul_bytes);
+                    let pc = Arc::clone(&phase_cancel);
+                    let gc = Arc::clone(&cancel);
+                    let errs = Arc::clone(&worker_errs);
+                    handles.push(thread::spawn(move || {
+                        let res = run_upload_worker(&u, phase_deadline, ul_cap, &bc, &gc);
+                        if let Err(e) = res {
+                            if !pc.load(Ordering::Acquire) && !gc.load(Ordering::Acquire) {
+                                errs.lock().unwrap_or_else(|x| x.into_inner()).push(e);
+                            }
+                        }
+                    }));
+                }
+
+                let mut tracker = LoadPhaseTracker::new();
+                let mut prev_dl_b = 0u64;
+                let mut prev_ul_b = 0u64;
+                let mut prev_ts = phase_start;
+                let mut dl_peak = 0.0f64;
+                let mut ul_peak = 0.0f64;
+
+                while !cancel.load(Ordering::Acquire) && Instant::now() < phase_deadline {
+                    let tick_start = Instant::now();
+                    let is_warmup =
+                        warmup_ms > 0 && (phase_start.elapsed().as_millis() as u64) < warmup_ms;
+                    let sample =
+                        measure_probes(&mut probe, &mut probe_ef, &mut probe_cs1, probe_timeout);
+                    dscp_session.sync(&probe_ef, &probe_cs1);
+                    tracker.record_tick(is_warmup, prev_dl_b, prev_ul_b, prev_ts, sample);
+
+                    let now_ts = Instant::now();
+                    let cur_dl = dl_bytes.load(Ordering::Relaxed);
+                    let cur_ul = ul_bytes.load(Ordering::Relaxed);
+                    let dt = now_ts.saturating_duration_since(prev_ts).as_secs_f64();
+                    let (inst_dl, inst_ul) = if dt > 0.005 {
+                        (
+                            ((cur_dl.saturating_sub(prev_dl_b)) as f64 * 8.0) / (dt * 1_000_000.0),
+                            ((cur_ul.saturating_sub(prev_ul_b)) as f64 * 8.0) / (dt * 1_000_000.0),
+                        )
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    if inst_dl > dl_peak {
+                        dl_peak = inst_dl;
+                    }
+                    if inst_ul > ul_peak {
+                        ul_peak = inst_ul;
+                    }
+                    prev_dl_b = cur_dl;
+                    prev_ul_b = cur_ul;
+                    prev_ts = now_ts;
+
+                    let pt = TimelinePoint {
+                        t_ms: run_start.elapsed().as_millis() as u64,
+                        phase: "bidirectional".to_string(),
+                        rtt_ms: sample.cs0.map(round1),
+                        ef_rtt_ms: sample.ef.map(round1),
+                        cs1_rtt_ms: sample.cs1.map(round1),
+                        mbps: round1(inst_dl),
+                        ul_mbps: Some(round1(inst_ul)),
+                        warmup: is_warmup,
+                    };
+                    timeline.push(pt.clone());
+                    update_live(
+                        "bidirectional",
+                        LivePatch {
+                            rtt: sample.cs0,
+                            ef_rtt: sample.ef,
+                            cs1_rtt: sample.cs1,
+                            mbps: inst_dl + inst_ul,
+                            point: Some(pt),
+                            ..LivePatch::default()
+                        },
+                    );
+
+                    if let Some(rem) = interval.checked_sub(tick_start.elapsed()) {
+                        sleep_interruptible(rem, &cancel, phase_deadline);
+                    }
+                }
+                phase_cancel.store(true, Ordering::Release);
+                for h in handles {
+                    let _ = h.join();
+                }
+                if cancel.load(Ordering::Acquire) {
+                    return Err("cancelled".to_string());
+                }
+
+                let phase_end = Instant::now();
+                let dur_ms = phase_end
+                    .saturating_duration_since(phase_start)
+                    .as_millis()
+                    .max(1) as u64;
+                let total_dl = dl_bytes.load(Ordering::Relaxed);
+                let total_ul = ul_bytes.load(Ordering::Relaxed);
+                let (lat, ef_p50, cs1_p50, use_steady) = tracker.finalize_latency();
+                let errs = worker_errs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let metrics = if (total_dl == 0 && total_ul == 0) || lat.samples == 0 {
+                    let reason = errs
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "bidirectional phase transferred 0 bytes".to_string());
+                    BidirMetrics::unsatisfied(reason, dur_ms, lat)
+                } else {
+                    let dl_avg = tracker.finalize_avg_mbps(use_steady, total_dl, dur_ms, phase_end);
+                    let ul_avg =
+                        tracker.finalize_avg_mbps_b(use_steady, total_ul, dur_ms, phase_end);
+                    let delta = (lat.p50_ms - idle_stats.p50_ms).max(0.0);
+                    BidirMetrics {
+                        status: "ok".to_string(),
+                        reason: errs.first().cloned(),
+                        dl_mbps_avg: round1(dl_avg),
+                        dl_mbps_peak: round1(dl_peak.max(dl_avg)),
+                        ul_mbps_avg: round1(ul_avg),
+                        ul_mbps_peak: round1(ul_peak.max(ul_avg)),
+                        duration_ms: dur_ms,
+                        rpm: compute_rpm(lat.avg_ms),
+                        latency: lat,
+                        delta_ms: round1(delta),
+                    }
+                };
+                update_live(
+                    "bidirectional",
+                    LivePatch {
+                        bidirectional: Some(metrics.clone()),
+                        ..LivePatch::default()
+                    },
+                );
+                (Some(metrics), ef_p50, cs1_p50)
+            }
+            (_, None) => {
+                let m = BidirMetrics::skipped("未配置上传源，无法执行 RRUL 双向满载");
+                update_live(
+                    "bidirectional",
+                    LivePatch {
+                        bidirectional: Some(m.clone()),
+                        ..LivePatch::default()
+                    },
+                );
+                (Some(m), None, None)
+            }
+            (None, _) => {
+                let m = BidirMetrics::skipped("未配置下载源，无法执行 RRUL 双向满载");
+                update_live(
+                    "bidirectional",
+                    LivePatch {
+                        bidirectional: Some(m.clone()),
+                        ..LivePatch::default()
+                    },
+                );
+                (Some(m), None, None)
+            }
+            _ => (None, None, None),
+        }
+    } else {
+        (None, None, None)
+    };
+
+    // Snapshot WAN qdisc counters after all load phases, read nft packet counts, and drop guard immediately.
+    let qdisc_after = wan_iface.as_deref().and_then(read_qdisc_snapshot);
+    let (voice_qdisc_delta_pkts, default_qdisc_delta_pkts, bulk_qdisc_delta_pkts) =
+        match (qdisc_before, qdisc_after) {
+            (Some(b), Some(a)) => (
+                a.voice_pkts.saturating_sub(b.voice_pkts),
+                a.default_pkts.saturating_sub(b.default_pkts),
+                a.bulk_pkts.saturating_sub(b.bulk_pkts),
+            ),
+            _ => (0, 0, 0),
+        };
+    let (nft_applied, nft_tagged_packets, cs1_nft_tagged_packets) = dscp_session.finish();
+
+    // -------------------------------------------------------------------------
+    // Final Grading, 3-Track DSCP Verification, 4-Scenario Matrix & Advice
     // -------------------------------------------------------------------------
     let dl_ok = dl_metrics.status == "ok";
     let ul_ok = ul_metrics.status == "ok";
+    let bidir_ok = bidir_metrics.as_ref().is_some_and(|b| b.status == "ok");
     let upload_skipped = !ul_ok;
 
-    let (grade, worst_delta_ms, rpm_loaded) = if !dl_ok && !ul_ok {
+    let (grade, worst_delta_ms, rpm_loaded) = if !dl_ok && !ul_ok && !bidir_ok {
         ("N/A".to_string(), 0.0, 0)
     } else {
         let mut worst = 0.0f64;
@@ -1558,46 +2077,66 @@ pub fn execute_benchmark(
                 loaded_rpm = loaded_rpm.min(ul_metrics.rpm);
             }
         }
+        if let Some(b) = bidir_metrics.as_ref().filter(|b| b.status == "ok") {
+            worst = worst.max(b.delta_ms);
+            if b.rpm > 0 {
+                loaded_rpm = loaded_rpm.min(b.rpm);
+            }
+        }
         if loaded_rpm == u32::MAX {
             loaded_rpm = rpm_idle;
         }
         (waveform_grade(worst).to_string(), round1(worst), loaded_rpm)
     };
 
-    // Compare CS0 vs EF on the loaded phase with the largest CS0 bloat.
-    let (cs0_loaded_p50_ms, ef_loaded_p50_ms) = match (dl_ok, ul_ok) {
-        (true, true) => {
-            if ul_metrics.delta_ms >= dl_metrics.delta_ms {
-                (
-                    ul_metrics.latency.p50_ms,
-                    ul_ef_p50.or(dl_ef_p50).unwrap_or(0.0),
-                )
-            } else {
-                (
-                    dl_metrics.latency.p50_ms,
-                    dl_ef_p50.or(ul_ef_p50).unwrap_or(0.0),
-                )
-            }
-        }
-        (true, false) => (dl_metrics.latency.p50_ms, dl_ef_p50.unwrap_or(0.0)),
-        (false, true) => (ul_metrics.latency.p50_ms, ul_ef_p50.unwrap_or(0.0)),
-        (false, false) => (0.0, 0.0),
-    };
+    // Prioritize upstream-saturated phases (bidirectional > upload > download) for DSCP egress verification.
+    let (cs0_loaded_p50_ms, ef_loaded_p50_ms, cs1_loaded_p50_ms) =
+        if let Some(b) = bidir_metrics.as_ref().filter(|b| b.status == "ok") {
+            (
+                b.latency.p50_ms,
+                bidir_ef_p50.or(ul_ef_p50).or(dl_ef_p50).unwrap_or(0.0),
+                bidir_cs1_p50.or(ul_cs1_p50).or(dl_cs1_p50),
+            )
+        } else if ul_ok {
+            (
+                ul_metrics.latency.p50_ms,
+                ul_ef_p50.or(dl_ef_p50).unwrap_or(0.0),
+                ul_cs1_p50.or(dl_cs1_p50),
+            )
+        } else if dl_ok {
+            (
+                dl_metrics.latency.p50_ms,
+                dl_ef_p50.unwrap_or(0.0),
+                dl_cs1_p50,
+            )
+        } else {
+            (0.0, 0.0, None)
+        };
 
-    let dscp = compute_dscp_verification(
-        cfg.dscp_probe_enabled,
+    let dscp = compute_dscp_verification(DscpInputs {
+        enabled: cfg.dscp_probe_enabled,
         qos_consumer,
         nft_applied,
         nft_tagged_packets,
+        cs1_nft_tagged_packets,
         voice_qdisc_delta_pkts,
         default_qdisc_delta_pkts,
-        idle_stats.p50_ms,
-        ef_idle_p50,
+        bulk_qdisc_delta_pkts,
+        cs0_idle_p50_ms: idle_stats.p50_ms,
+        ef_idle_p50_ms: ef_idle_p50,
+        cs1_idle_p50_ms: cs1_idle_p50,
         cs0_loaded_p50_ms,
         ef_loaded_p50_ms,
-    );
+        cs1_loaded_p50_ms,
+    });
 
-    let scenarios = compute_scenario_scores(&idle_stats, &dl_metrics, &ul_metrics, worst_delta_ms);
+    let scenarios = compute_scenario_scores(
+        &idle_stats,
+        &dl_metrics,
+        &ul_metrics,
+        bidir_metrics.as_ref(),
+        worst_delta_ms,
+    );
 
     let mut warnings = Vec::new();
     if let Some(pw) = source.proxy_warning.clone() {
@@ -1613,26 +2152,23 @@ pub fn execute_benchmark(
     let dl_under = dl_metrics.saturated == Some(false);
     let ul_under = ul_metrics.saturated == Some(false);
     let saturation_warning = dl_under || ul_under;
-    if dl_under {
-        if let Some(r) = cfg.reference_dl_mbps {
-            warnings.push(format!(
-                "下行峰值 {:.1} Mbps 未达目标参考带宽 {:.0} Mbps 的 75%，未打满 WAN 队列，评级可能虚高。",
-                dl_metrics.mbps_peak, r
-            ));
-        }
+    if let (true, Some(r)) = (dl_under, cfg.reference_dl_mbps) {
+        warnings.push(format!(
+            "下行峰值 {:.1} Mbps 未达目标参考带宽 {:.0} Mbps 的 75%，未打满 WAN 队列，评级可能虚高。",
+            dl_metrics.mbps_peak, r
+        ));
     }
-    if ul_under {
-        if let Some(r) = cfg.reference_ul_mbps {
-            warnings.push(format!(
-                "上行峰值 {:.1} Mbps 未达目标参考带宽 {:.0} Mbps 的 75%，未打满 WAN 队列，评级可能虚高。",
-                ul_metrics.mbps_peak, r
-            ));
-        }
+    if let (true, Some(r)) = (ul_under, cfg.reference_ul_mbps) {
+        warnings.push(format!(
+            "上行峰值 {:.1} Mbps 未达目标参考带宽 {:.0} Mbps 的 75%，未打满 WAN 队列，评级可能虚高。",
+            ul_metrics.mbps_peak, r
+        ));
     }
 
     let advice = build_advice(
         &dl_metrics,
         &ul_metrics,
+        bidir_metrics.as_ref(),
         saturation_warning,
         cfg.reference_dl_mbps,
         cfg.reference_ul_mbps,
@@ -1642,6 +2178,7 @@ pub fn execute_benchmark(
     Ok(BufferbloatRunRecord {
         id: job_id,
         ts: now_unix_secs(),
+        test_mode: effective_mode.to_string(),
         source_id: source.id,
         source_name: source.name,
         grade,
@@ -1651,6 +2188,7 @@ pub fn execute_benchmark(
         rpm_loaded,
         download: dl_metrics,
         upload: ul_metrics,
+        bidirectional: bidir_metrics,
         upload_skipped,
         saturation_warning,
         warnings,
@@ -1702,18 +2240,95 @@ mod tests {
     }
 
     #[test]
+    fn timing_for_pro_modes_and_invalid_mode_fallback() {
+        let std_t = timing_for_mode("standard", 4);
+        assert_eq!(std_t.idle_ms, 5_000);
+        assert_eq!(std_t.dl_ms, 15_000);
+        assert_eq!(std_t.ul_ms, 15_000);
+        assert_eq!(std_t.bidir_ms, 0);
+        assert_eq!(std_t.probe_interval_ms, 200);
+        assert_eq!(std_t.concurrency, 4);
+
+        let rrul_t = timing_for_mode("rrul", 6);
+        assert_eq!(rrul_t.idle_ms, 5_000);
+        assert_eq!(rrul_t.dl_ms, 12_000);
+        assert_eq!(rrul_t.ul_ms, 12_000);
+        assert_eq!(rrul_t.bidir_ms, 10_000);
+        assert_eq!(rrul_t.probe_interval_ms, 200);
+        assert_eq!(rrul_t.concurrency, 6);
+
+        // Legacy or invalid modes strictly fall back to "standard".
+        assert_eq!(normalize_test_mode("quick"), "standard");
+        assert_eq!(normalize_test_mode("deep"), "standard");
+        assert_eq!(normalize_test_mode(""), "standard");
+        assert_eq!(normalize_test_mode("RRUL"), "rrul");
+        assert_eq!(timing_for_mode("quick", 4), std_t);
+        assert_eq!(timing_for_mode("invalid", 99).concurrency, 8);
+    }
+
+    #[test]
     fn steady_state_warmup_discard_and_fallback() {
         let t0 = Instant::now();
         let mut tracker = LoadPhaseTracker::new();
         // Two warmup spikes followed by 4 steady-state samples -> warmup discarded!
-        tracker.record_tick(true, 0, t0, Some(200.0), Some(180.0));
-        tracker.record_tick(true, 1000, t0, Some(150.0), Some(140.0));
-        tracker.record_tick(false, 2000, t0, Some(12.0), Some(8.0));
-        tracker.record_tick(false, 3000, t0, Some(14.0), Some(9.0));
-        tracker.record_tick(false, 4000, t0, Some(13.0), Some(8.5));
-        tracker.record_tick(false, 5000, t0, None, None);
+        tracker.record_tick(
+            true,
+            0,
+            0,
+            t0,
+            ProbeSample {
+                cs0: Some(200.0),
+                ef: Some(180.0),
+                cs1: Some(260.0),
+            },
+        );
+        tracker.record_tick(
+            true,
+            1000,
+            500,
+            t0,
+            ProbeSample {
+                cs0: Some(150.0),
+                ef: Some(140.0),
+                cs1: Some(220.0),
+            },
+        );
+        tracker.record_tick(
+            false,
+            2000,
+            1000,
+            t0,
+            ProbeSample {
+                cs0: Some(12.0),
+                ef: Some(8.0),
+                cs1: Some(45.0),
+            },
+        );
+        tracker.record_tick(
+            false,
+            3000,
+            1500,
+            t0,
+            ProbeSample {
+                cs0: Some(14.0),
+                ef: Some(9.0),
+                cs1: Some(50.0),
+            },
+        );
+        tracker.record_tick(
+            false,
+            4000,
+            2000,
+            t0,
+            ProbeSample {
+                cs0: Some(13.0),
+                ef: Some(8.5),
+                cs1: Some(48.0),
+            },
+        );
+        tracker.record_tick(false, 5000, 2500, t0, ProbeSample::default());
 
-        let (lat, ef_p50, used_steady) = tracker.finalize_latency();
+        let (lat, ef_p50, cs1_p50, used_steady) = tracker.finalize_latency();
         assert!(used_steady);
         assert_eq!(lat.samples, 3);
         assert_eq!(lat.attempted, 4);
@@ -1721,26 +2336,64 @@ mod tests {
         assert_eq!(lat.loss_pct, 25.0);
         assert_eq!(lat.p50_ms, 13.0);
         assert_eq!(ef_p50, Some(8.5));
+        assert_eq!(cs1_p50, Some(48.0));
 
         // Fallback when fewer than 3 steady-state samples exist.
         let mut short = LoadPhaseTracker::new();
-        short.record_tick(true, 0, t0, Some(20.0), Some(10.0));
-        short.record_tick(true, 100, t0, Some(22.0), Some(11.0));
-        short.record_tick(false, 200, t0, Some(24.0), Some(12.0));
-        let (lat2, ef2, used_steady2) = short.finalize_latency();
+        short.record_tick(
+            true,
+            0,
+            0,
+            t0,
+            ProbeSample {
+                cs0: Some(20.0),
+                ef: Some(10.0),
+                cs1: None,
+            },
+        );
+        short.record_tick(
+            true,
+            100,
+            0,
+            t0,
+            ProbeSample {
+                cs0: Some(22.0),
+                ef: Some(11.0),
+                cs1: None,
+            },
+        );
+        short.record_tick(
+            false,
+            200,
+            0,
+            t0,
+            ProbeSample {
+                cs0: Some(24.0),
+                ef: Some(12.0),
+                cs1: None,
+            },
+        );
+        let (lat2, ef2, cs1_2, used_steady2) = short.finalize_latency();
         assert!(!used_steady2);
         assert_eq!(lat2.samples, 3);
         assert_eq!(lat2.p50_ms, 22.0);
         assert_eq!(ef2, Some(11.0));
+        assert_eq!(cs1_2, None);
     }
 
     #[test]
-    fn dscp_verification_covers_all_five_statuses() {
+    fn dscp_verification_covers_all_five_statuses_and_three_track_summary() {
         let qos_active = QosConsumer {
             kind: "qosmate".to_string(),
             active: true,
             wan_iface: "pppoe-wan".to_string(),
             detail: "QoSmate (HFSC+CAKE · EF → 1:11)".to_string(),
+        };
+        let qos_cake = QosConsumer {
+            kind: "sqm_cake_diffserv".to_string(),
+            active: true,
+            wan_iface: "eth1".to_string(),
+            detail: "SQM CAKE (diffserv)".to_string(),
         };
         let qos_none = QosConsumer {
             kind: "none".to_string(),
@@ -1749,25 +2402,97 @@ mod tests {
             detail: "未检测到 diffserv QoS 队列".to_string(),
         };
 
-        let d_off = compute_dscp_verification(false, qos_active.clone(), false, 0, 0, 0, 10.0, 10.0, 40.0, 12.0);
+        let base = DscpInputs {
+            enabled: true,
+            qos_consumer: qos_active.clone(),
+            nft_applied: true,
+            nft_tagged_packets: 42,
+            cs1_nft_tagged_packets: 0,
+            voice_qdisc_delta_pkts: 42,
+            default_qdisc_delta_pkts: 5000,
+            bulk_qdisc_delta_pkts: 0,
+            cs0_idle_p50_ms: 10.0,
+            ef_idle_p50_ms: 10.0,
+            cs1_idle_p50_ms: None,
+            cs0_loaded_p50_ms: 42.1,
+            ef_loaded_p50_ms: 13.3,
+            cs1_loaded_p50_ms: None,
+        };
+
+        let d_off = compute_dscp_verification(DscpInputs {
+            enabled: false,
+            nft_applied: false,
+            nft_tagged_packets: 0,
+            ..base.clone()
+        });
         assert_eq!(d_off.status, "disabled");
 
-        let d_unavail = compute_dscp_verification(true, qos_active.clone(), false, 0, 0, 0, 10.0, 10.0, 40.0, 12.0);
+        let d_unavail = compute_dscp_verification(DscpInputs {
+            nft_applied: false,
+            nft_tagged_packets: 0,
+            ..base.clone()
+        });
         assert_eq!(d_unavail.status, "unavailable");
 
-        let d_bypass = compute_dscp_verification(true, qos_active.clone(), true, 0, 0, 0, 10.0, 10.0, 40.0, 12.0);
+        let d_bypass = compute_dscp_verification(DscpInputs {
+            nft_tagged_packets: 0,
+            ..base.clone()
+        });
         assert_eq!(d_bypass.status, "bypassed_wan");
         assert!(d_bypass.summary.contains("pppoe-wan"));
 
-        let d_noqos = compute_dscp_verification(true, qos_none, true, 42, 0, 100, 10.0, 10.0, 42.1, 41.0);
+        let d_noqos = compute_dscp_verification(DscpInputs {
+            qos_consumer: qos_none,
+            cs1_nft_tagged_packets: 35,
+            voice_qdisc_delta_pkts: 0,
+            ..base.clone()
+        });
         assert_eq!(d_noqos.status, "tagged_no_qos");
+        assert!(d_noqos.summary.contains("CS1 35"));
 
-        let d_ok = compute_dscp_verification(true, qos_active, true, 42, 42, 5000, 10.0, 10.0, 42.1, 13.3);
+        // Standard 2-track verification.
+        let d_ok = compute_dscp_verification(base.clone());
         assert_eq!(d_ok.status, "verified");
         assert_eq!(d_ok.cs0_delta_ms, 32.1);
         assert_eq!(d_ok.ef_delta_ms, 3.3);
         assert_eq!(d_ok.benefit_ms, 28.8);
+        assert_eq!(d_ok.cs1_delta_ms, None);
         assert!(d_ok.summary.contains("QoSmate 1:11"));
+
+        // RRUL 3-track QoSmate verification.
+        let d_3track = compute_dscp_verification(DscpInputs {
+            cs1_nft_tagged_packets: 40,
+            bulk_qdisc_delta_pkts: 38,
+            cs0_loaded_p50_ms: 34.8,
+            ef_loaded_p50_ms: 13.2,
+            cs1_idle_p50_ms: Some(10.0),
+            cs1_loaded_p50_ms: Some(96.5),
+            ..base.clone()
+        });
+        assert_eq!(d_3track.status, "verified");
+        assert_eq!(d_3track.cs1_nft_tagged_packets, 40);
+        assert_eq!(d_3track.bulk_qdisc_delta_pkts, 38);
+        assert_eq!(d_3track.cs1_loaded_p50_ms, Some(96.5));
+        assert_eq!(d_3track.cs1_delta_ms, Some(86.5));
+        assert_eq!(
+            d_3track.summary,
+            "DSCP 三轨实证 · EF +3.2ms < CS0 +24.8ms < CS1 +86.5ms · 命中 QoSmate 1:11/1:13/1:15"
+        );
+
+        // RRUL 3-track SQM CAKE verification.
+        let d_cake = compute_dscp_verification(DscpInputs {
+            qos_consumer: qos_cake,
+            cs1_nft_tagged_packets: 28,
+            bulk_qdisc_delta_pkts: 28,
+            cs0_loaded_p50_ms: 25.0,
+            ef_loaded_p50_ms: 12.0,
+            cs1_idle_p50_ms: Some(10.0),
+            cs1_loaded_p50_ms: Some(70.0),
+            ..base
+        });
+        assert_eq!(d_cake.status, "verified");
+        assert!(d_cake.summary.contains("DSCP 三轨实证"));
+        assert!(d_cake.summary.contains("SQM CAKE (diffserv)"));
     }
 
     #[test]
@@ -1789,12 +2514,12 @@ mod tests {
             status: "ok".to_string(),
             reason: None,
             bytes: 100_000_000,
-            duration_ms: 8000,
+            duration_ms: 15000,
             mbps_avg: 500.0,
             mbps_peak: 600.0,
             latency: LatencyStats {
-                samples: 30,
-                attempted: 30,
+                samples: 65,
+                attempted: 65,
                 lost: 0,
                 loss_pct: 0.0,
                 min_ms: 12.0,
@@ -1810,7 +2535,7 @@ mod tests {
             saturated: Some(true),
         };
         let ul_skip = PhaseMetrics::skipped("no_upload_url");
-        let sc = compute_scenario_scores(&idle, &dl_good, &ul_skip, 8.0);
+        let sc = compute_scenario_scores(&idle, &dl_good, &ul_skip, None, 8.0);
         assert_eq!(sc.gaming.level, "ok");
         assert!(sc.gaming.pass);
         assert_eq!(sc.video_call.level, "ok");
@@ -1824,7 +2549,7 @@ mod tests {
         dl_bad.mbps_avg = 12.0;
         dl_bad.latency.jitter_ms = 35.0;
         dl_bad.latency.loss_pct = 2.5;
-        let sc_bad = compute_scenario_scores(&idle, &dl_bad, &ul_skip, 120.0);
+        let sc_bad = compute_scenario_scores(&idle, &dl_bad, &ul_skip, None, 120.0);
         assert_eq!(sc_bad.gaming.level, "fail");
         assert!(!sc_bad.gaming.pass);
         assert_eq!(sc_bad.video_call.level, "fail");
@@ -1834,12 +2559,21 @@ mod tests {
 
     #[test]
     fn legacy_json_deserializes_cleanly_and_overrides_work() {
-        // Legacy config.json without new fields must deserialize with defaults.
+        // Legacy v0.1.0 / v0.1.2 config.json without test_mode or v0.2 fields must deserialize cleanly.
         let legacy_cfg = r#"{"preset_id":"apple_cn","concurrency":4}"#;
         let mut cfg: BufferbloatConfig = serde_json::from_str(legacy_cfg).expect("legacy config");
+        assert_eq!(cfg.test_mode, "standard");
+        assert_eq!(cfg.normalized_mode(), "standard");
         assert!(cfg.dscp_probe_enabled);
         assert_eq!(cfg.warmup_ms, DEFAULT_WARMUP_MS);
+        assert_eq!(cfg.warmup_ms, 2000);
         assert!(cfg.download_url_override.is_empty());
+
+        // Legacy config with obsolete test_mode normalizes cleanly to "standard".
+        let legacy_mode_cfg: BufferbloatConfig =
+            serde_json::from_str(r#"{"preset_id":"apple_cn","test_mode":"quick"}"#)
+                .expect("legacy mode config");
+        assert_eq!(legacy_mode_cfg.normalized_mode(), "standard");
 
         // URL overrides take precedence over preset URLs.
         cfg.upload_url_override = "https://example.com/ul".to_string();
@@ -1853,8 +2587,8 @@ mod tests {
         assert!(!dual.upload_url.is_empty());
         assert!(dual.proxy_warning.is_some());
 
-        // Legacy history record without dscp/scenarios/p99/attempted/lost/ef_rtt_ms/warmup.
-        let legacy_rec = r#"{
+        // Legacy v0.1.0 history record without test_mode/bidirectional/dscp/scenarios/p99/cs1 fields.
+        let legacy_v010 = r#"{
             "id": "bb_1",
             "ts": 1700000000,
             "source_id": "apple_cn",
@@ -1869,11 +2603,41 @@ mod tests {
             "samples": [{"t_ms": 100, "phase": "idle", "rtt_ms": 8.0, "mbps": 0.0}]
         }"#;
         let rec: BufferbloatRunRecord =
-            serde_json::from_str(legacy_rec).expect("legacy history record");
+            serde_json::from_str(legacy_v010).expect("legacy v0.1.0 history record");
         assert_eq!(rec.grade, "A");
+        assert_eq!(rec.test_mode, "standard");
+        assert!(rec.bidirectional.is_none());
         assert!(!rec.samples[0].warmup);
         assert_eq!(rec.samples[0].ef_rtt_ms, None);
+        assert_eq!(rec.samples[0].cs1_rtt_ms, None);
+        assert_eq!(rec.samples[0].ul_mbps, None);
         assert_eq!(rec.dscp.status, "");
+        assert_eq!(rec.dscp.cs1_nft_tagged_packets, 0);
+        assert_eq!(rec.dscp.bulk_qdisc_delta_pkts, 0);
+        assert_eq!(rec.dscp.cs1_delta_ms, None);
         assert!(!rec.scenarios.gaming.pass);
+
+        // Legacy v0.1.2 history record with v0.1.2 dscp & scenarios (no test_mode/bidirectional/cs1).
+        let legacy_v012 = r#"{
+            "id": "bb_2",
+            "ts": 1700000100,
+            "source_id": "cn_dual",
+            "source_name": "Dual",
+            "grade": "A+",
+            "worst_delta_ms": 3.5,
+            "idle": {"samples": 15, "attempted": 15, "lost": 0, "loss_pct": 0.0, "min_ms": 5.0, "p50_ms": 8.0, "p95_ms": 10.0, "p99_ms": 11.0, "avg_ms": 8.0, "max_ms": 11.0, "jitter_ms": 1.0},
+            "rpm_idle": 7500,
+            "rpm_loaded": 5217,
+            "download": {"status": "ok", "bytes": 1000, "duration_ms": 8000, "mbps_avg": 500.0, "mbps_peak": 600.0, "latency": {"samples": 30, "min_ms": 9.0, "p50_ms": 11.5, "p95_ms": 14.0, "avg_ms": 11.5, "max_ms": 15.0, "jitter_ms": 1.2}, "delta_ms": 3.5, "rpm": 5217},
+            "upload": {"status": "ok", "bytes": 500, "duration_ms": 8000, "mbps_avg": 50.0, "mbps_peak": 60.0, "latency": {"samples": 30, "min_ms": 9.0, "p50_ms": 11.0, "p95_ms": 13.0, "avg_ms": 11.0, "max_ms": 14.0, "jitter_ms": 1.0}, "delta_ms": 3.0, "rpm": 5455},
+            "dscp": {"enabled": true, "nft_applied": true, "nft_tagged_packets": 40, "voice_qdisc_delta_pkts": 40, "default_qdisc_delta_pkts": 2000, "cs0_loaded_p50_ms": 11.5, "ef_loaded_p50_ms": 9.0, "cs0_delta_ms": 3.5, "ef_delta_ms": 1.0, "benefit_ms": 2.5, "status": "verified", "summary": "ok"}
+        }"#;
+        let rec2: BufferbloatRunRecord =
+            serde_json::from_str(legacy_v012).expect("legacy v0.1.2 history record");
+        assert_eq!(rec2.test_mode, "standard");
+        assert!(rec2.bidirectional.is_none());
+        assert_eq!(rec2.dscp.status, "verified");
+        assert_eq!(rec2.dscp.cs1_loaded_p50_ms, None);
+        assert_eq!(rec2.dscp.cs1_delta_ms, None);
     }
 }

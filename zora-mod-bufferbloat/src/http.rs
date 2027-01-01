@@ -25,7 +25,7 @@ pub const UPLOAD_REQ_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum redirects followed for GET download streams.
 const MAX_REDIRECTS: usize = 3;
 
-const USER_AGENT: &str = "zora-mod-bufferbloat/0.1";
+const USER_AGENT: &str = "zora-mod-bufferbloat/0.2";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedUrl {

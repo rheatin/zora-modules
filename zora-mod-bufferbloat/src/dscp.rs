@@ -1,5 +1,5 @@
-//! Kernel-verified DSCP EF priority probe helpers (WAN detection, QoS consumer
-//! inspection, qdisc packet snapshots, and RAII `nftables` DSCP EF tagging).
+//! Kernel-verified multi-class DSCP (`EF` + `CS1`) probe helpers (WAN detection, QoS consumer
+//! inspection, 3-class qdisc packet snapshots, and RAII `nftables` DSCP tagging).
 //!
 //! Safety invariants:
 //! - Only manages a standalone `table inet zora_bufferbloat` (never touches `fw4`,
@@ -148,17 +148,15 @@ pub struct QdiscSnapshot {
     pub voice_pkts: u64,
     #[serde(default)]
     pub default_pkts: u64,
+    #[serde(default)]
+    pub bulk_pkts: u64,
 }
 
 fn parse_sent_pkts_line(line: &str) -> Option<u64> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
-    for i in 0..tokens.len() {
-        if tokens[i] == "Sent"
-            && i + 4 < tokens.len()
-            && tokens[i + 2] == "bytes"
-            && tokens[i + 4].starts_with("pkt")
-        {
-            if let Ok(pkts) = tokens[i + 3].parse::<u64>() {
+    for w in tokens.windows(5) {
+        if w[0] == "Sent" && w[2] == "bytes" && w[4].starts_with("pkt") {
+            if let Ok(pkts) = w[3].parse::<u64>() {
                 return Some(pkts);
             }
         }
@@ -166,14 +164,15 @@ fn parse_sent_pkts_line(line: &str) -> Option<u64> {
     None
 }
 
-/// Pure parser extracting priority/voice vs default/best-effort packet counters from
-/// `tc -s class show dev <wan>` (QoSmate HFSC 1:11 / 1:13) or `tc -s qdisc show dev <wan>`
-/// (SQM CAKE diffserv highest tin / Tin 1).
+/// Pure parser extracting priority/voice, default/best-effort, and bulk packet counters from
+/// `tc -s class show dev <wan>` (QoSmate HFSC 1:11 / 1:13 / 1:15) or `tc -s qdisc show dev <wan>`
+/// (SQM CAKE diffserv highest tin / Tin 1 / Tin 0).
 pub fn parse_qdisc_voice_snapshot(tc_class_out: &str, tc_qdisc_out: &str) -> Option<QdiscSnapshot> {
-    // 1. QoSmate HFSC class counters: 1:11 (realtime/EF) and 1:13 (default/CS0).
+    // 1. QoSmate HFSC class counters: 1:11 (realtime/EF), 1:13 (default/CS0), 1:15 (bulk/CS1).
     let mut current_class: Option<&str> = None;
     let mut hfsc_voice: Option<u64> = None;
     let mut hfsc_default: Option<u64> = None;
+    let mut hfsc_bulk: Option<u64> = None;
     for line in tc_class_out.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("class ") {
@@ -181,31 +180,27 @@ pub fn parse_qdisc_voice_snapshot(tc_class_out: &str, tc_qdisc_out: &str) -> Opt
             let _kw = parts.next();
             let kind = parts.next();
             let id = parts.next();
-            if kind == Some("hfsc") {
-                current_class = id;
-            } else {
-                current_class = None;
-            }
+            current_class = if kind == Some("hfsc") { id } else { None };
             continue;
         }
-        if let Some(cls) = current_class {
-            if let Some(pkts) = parse_sent_pkts_line(trimmed) {
-                if cls == "1:11" {
-                    hfsc_voice = Some(pkts);
-                } else if cls == "1:13" {
-                    hfsc_default = Some(pkts);
-                }
+        if let (Some(cls), Some(pkts)) = (current_class, parse_sent_pkts_line(trimmed)) {
+            match cls {
+                "1:11" => hfsc_voice = Some(pkts),
+                "1:13" => hfsc_default = Some(pkts),
+                "1:15" => hfsc_bulk = Some(pkts),
+                _ => {}
             }
         }
     }
-    if hfsc_voice.is_some() || hfsc_default.is_some() {
+    if hfsc_voice.is_some() || hfsc_default.is_some() || hfsc_bulk.is_some() {
         return Some(QdiscSnapshot {
             voice_pkts: hfsc_voice.unwrap_or(0),
             default_pkts: hfsc_default.unwrap_or(0),
+            bulk_pkts: hfsc_bulk.unwrap_or(0),
         });
     }
 
-    // 2. Fallback: SQM CAKE diffserv tin table (highest tin -> voice, Tin 1 -> default).
+    // 2. Fallback: SQM CAKE diffserv tin table (highest tin -> voice, Tin 1 -> default, Tin 0 -> bulk).
     let mut in_cake_diffserv = false;
     for line in tc_qdisc_out.lines() {
         let trimmed = line.trim();
@@ -230,11 +225,13 @@ pub fn parse_qdisc_voice_snapshot(tc_class_out: &str, tc_qdisc_out: &str) -> Opt
                     .filter_map(|t| t.parse::<u64>().ok())
                     .collect();
                 if counts.len() >= 3 {
-                    let voice_pkts = *counts.last().unwrap_or(&0);
+                    let bulk_pkts = counts[0];
                     let default_pkts = counts[1];
+                    let voice_pkts = *counts.last().unwrap_or(&0);
                     return Some(QdiscSnapshot {
                         voice_pkts,
                         default_pkts,
+                        bulk_pkts,
                     });
                 }
             }
@@ -244,7 +241,7 @@ pub fn parse_qdisc_voice_snapshot(tc_class_out: &str, tc_qdisc_out: &str) -> Opt
     None
 }
 
-/// Snapshot current voice/default qdisc counters on `wan_iface`.
+/// Snapshot current voice/default/bulk qdisc counters on `wan_iface`.
 pub fn read_qdisc_snapshot(wan_iface: &str) -> Option<QdiscSnapshot> {
     if !is_valid_iface(wan_iface) {
         return None;
@@ -268,69 +265,117 @@ pub fn read_qdisc_snapshot(wan_iface: &str) -> Option<QdiscSnapshot> {
     parse_qdisc_voice_snapshot(&class_out, &qdisc_out)
 }
 
-/// Build an atomic `nft -f -` script creating `table inet zora_bufferbloat` to mark
-/// one exact probe TCP 5-tuple with DSCP EF (`46`) on WAN postrouting egress.
-pub fn build_nft_ef_script(
+fn format_nft_dscp_rule(
     wan_iface: &str,
     peer: SocketAddr,
     local_port: u16,
+    dscp_name: &str,
+    comment: &str,
+) -> String {
+    let dport = peer.port();
+    match peer.ip() {
+        IpAddr::V4(ip) => format!(
+            "oifname \"{wan_iface}\" ip daddr {ip} tcp sport {local_port} tcp dport {dport} counter ip dscp set {dscp_name} comment \"{comment}\""
+        ),
+        IpAddr::V6(ip) => format!(
+            "oifname \"{wan_iface}\" ip6 daddr {ip} tcp sport {local_port} tcp dport {dport} counter ip6 dscp set {dscp_name} comment \"{comment}\""
+        ),
+    }
+}
+
+/// Build an atomic `nft -f -` script creating `table inet zora_bufferbloat` to mark
+/// an `EF` probe TCP 5-tuple (comment `"bb:ef"`) and an optional `CS1` bulk probe
+/// 5-tuple (comment `"bb:cs1"`) on WAN postrouting egress (`priority mangle - 5`).
+pub fn build_nft_ef_cs1_script(
+    wan_iface: &str,
+    ef_peer: SocketAddr,
+    ef_local_port: u16,
+    cs1_probe: Option<(SocketAddr, u16)>,
 ) -> Result<String, String> {
     if !is_valid_iface(wan_iface) {
         return Err(format!("invalid WAN interface name '{wan_iface}'"));
     }
-    if local_port == 0 || peer.port() == 0 {
-        return Err("probe TCP ports must be non-zero".to_string());
+    if ef_local_port == 0 || ef_peer.port() == 0 {
+        return Err("EF probe TCP ports must be non-zero".to_string());
     }
-    let dport = peer.port();
-    let rule = match peer.ip() {
-        IpAddr::V4(ip) => format!(
-            "oifname \"{wan_iface}\" ip daddr {ip} tcp sport {local_port} tcp dport {dport} counter ip dscp set ef"
-        ),
-        IpAddr::V6(ip) => format!(
-            "oifname \"{wan_iface}\" ip6 daddr {ip} tcp sport {local_port} tcp dport {dport} counter ip6 dscp set ef"
-        ),
-    };
+    let mut rules = Vec::with_capacity(2);
+    rules.push(format_nft_dscp_rule(
+        wan_iface,
+        ef_peer,
+        ef_local_port,
+        "ef",
+        "bb:ef",
+    ));
+    if let Some((cs1_peer, cs1_local_port)) = cs1_probe {
+        if cs1_local_port == 0 || cs1_peer.port() == 0 {
+            return Err("CS1 probe TCP ports must be non-zero".to_string());
+        }
+        rules.push(format_nft_dscp_rule(
+            wan_iface,
+            cs1_peer,
+            cs1_local_port,
+            "cs1",
+            "bb:cs1",
+        ));
+    }
+    let body = rules
+        .into_iter()
+        .map(|r| format!("        {r}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok(format!(
-        "table inet {NFT_TABLE_NAME} {{\n    chain post {{\n        type filter hook postrouting priority mangle - 5; policy accept;\n        {rule}\n    }}\n}}\n"
+        "table inet {NFT_TABLE_NAME} {{\n    chain post {{\n        type filter hook postrouting priority mangle - 5; policy accept;\n{body}\n    }}\n}}\n"
     ))
 }
 
-/// Pure parser extracting total packet count from `nft list table inet zora_bufferbloat`.
-pub fn parse_nft_counter_packets(nft_out: &str) -> u64 {
-    let mut total = 0u64;
-    for line in nft_out.lines() {
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        for i in 0..tokens.len() {
-            if tokens[i] == "counter"
-                && tokens.get(i + 1).copied() == Some("packets")
-                && i + 2 < tokens.len()
-            {
-                if let Ok(pkts) = tokens[i + 2].parse::<u64>() {
-                    total = total.saturating_add(pkts);
-                }
+fn parse_line_nft_packets(line: &str) -> Option<u64> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    for w in tokens.windows(3) {
+        if w[0] == "counter" && w[1] == "packets" {
+            if let Ok(pkts) = w[2].parse::<u64>() {
+                return Some(pkts);
             }
         }
     }
-    total
+    None
+}
+
+/// Pure parser extracting `(ef_pkts, cs1_pkts)` from `nft list table inet zora_bufferbloat`
+/// keyed by rule comment `"bb:ef"` and `"bb:cs1"`.
+pub fn parse_nft_dscp_counters(nft_out: &str) -> (u64, u64) {
+    let mut ef_pkts = 0u64;
+    let mut cs1_pkts = 0u64;
+    for line in nft_out.lines() {
+        let Some(pkts) = parse_line_nft_packets(line) else {
+            continue;
+        };
+        if line.contains("\"bb:ef\"") {
+            ef_pkts = ef_pkts.saturating_add(pkts);
+        } else if line.contains("\"bb:cs1\"") {
+            cs1_pkts = cs1_pkts.saturating_add(pkts);
+        }
+    }
+    (ef_pkts, cs1_pkts)
 }
 
 /// RAII guard owning the temporary standalone `table inet zora_bufferbloat`.
 /// Guarantees cleanup on drop without ever touching `fw4` or running `fw4 reload`.
 #[derive(Debug)]
 pub struct DscpTagGuard {
-    wan_iface: String,
-    peer: SocketAddr,
-    local_port: u16,
+    ef_peer: SocketAddr,
+    ef_local_port: u16,
+    cs1_probe: Option<(SocketAddr, u16)>,
     active: bool,
 }
 
 impl DscpTagGuard {
-    pub fn attach_ef_probe(
+    pub fn attach_probes(
         wan_iface: &str,
-        peer: SocketAddr,
-        local_port: u16,
+        ef_peer: SocketAddr,
+        ef_local_port: u16,
+        cs1_probe: Option<(SocketAddr, u16)>,
     ) -> Result<Self, String> {
-        let script = build_nft_ef_script(wan_iface, peer, local_port)?;
+        let script = build_nft_ef_cs1_script(wan_iface, ef_peer, ef_local_port, cs1_probe)?;
 
         // Clean any stale table first (ignoring error if absent).
         let _ = Command::new("nft")
@@ -363,36 +408,35 @@ impl DscpTagGuard {
         }
 
         Ok(Self {
-            wan_iface: wan_iface.to_string(),
-            peer,
-            local_port,
+            ef_peer,
+            ef_local_port,
+            cs1_probe,
             active: true,
         })
     }
 
-    pub fn wan_iface(&self) -> &str {
-        &self.wan_iface
+    pub fn matches_probes(
+        &self,
+        ef_peer: SocketAddr,
+        ef_local_port: u16,
+        cs1_probe: Option<(SocketAddr, u16)>,
+    ) -> bool {
+        self.ef_peer == ef_peer
+            && self.ef_local_port == ef_local_port
+            && self.cs1_probe == cs1_probe
     }
 
-    pub fn peer(&self) -> SocketAddr {
-        self.peer
-    }
-
-    pub fn local_port(&self) -> u16 {
-        self.local_port
-    }
-
-    pub fn read_tagged_packets(&self) -> u64 {
+    pub fn read_tagged_packets(&self) -> (u64, u64) {
         if !self.active {
-            return 0;
+            return (0, 0);
         }
         Command::new("nft")
             .args(["list", "table", "inet", NFT_TABLE_NAME])
             .output()
             .ok()
             .filter(|o| o.status.success())
-            .map(|o| parse_nft_counter_packets(&String::from_utf8_lossy(&o.stdout)))
-            .unwrap_or(0)
+            .map(|o| parse_nft_dscp_counters(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or((0, 0))
     }
 }
 
@@ -485,12 +529,15 @@ class hfsc 1:11 parent 1:1 leaf 11: rt m1 30Mbit d 2ms m2 15Mbit
  Sent 12800 bytes 142 pkt (dropped 0, overlimits 0 requeues 0)
 class hfsc 1:13 parent 1:1 leaf 13: ls m1 0bit d 0us m2 40Mbit
  Sent 9876543 bytes 12055 pkt (dropped 3, overlimits 0 requeues 0)
+class hfsc 1:15 parent 1:1 leaf 15: ls m1 0bit d 0us m2 10Mbit
+ Sent 65432 bytes 309 pkt (dropped 1, overlimits 0 requeues 0)
 ";
         assert_eq!(
             parse_qdisc_voice_snapshot(hfsc_classes, ""),
             Some(QdiscSnapshot {
                 voice_pkts: 142,
                 default_pkts: 12055,
+                bulk_pkts: 309,
             })
         );
 
@@ -507,6 +554,7 @@ qdisc cake 8001: root refcnt 2 bandwidth 50Mbit diffserv4 nat
             Some(QdiscSnapshot {
                 voice_pkts: 88,
                 default_pkts: 4321,
+                bulk_pkts: 12,
             })
         );
 
@@ -520,6 +568,7 @@ qdisc cake 8002: root refcnt 2 bandwidth 50Mbit diffserv4 nat
             Some(QdiscSnapshot {
                 voice_pkts: 77,
                 default_pkts: 999,
+                bulk_pkts: 5,
             })
         );
 
@@ -527,12 +576,17 @@ qdisc cake 8002: root refcnt 2 bandwidth 50Mbit diffserv4 nat
     }
 
     #[test]
-    fn builds_ipv4_and_ipv6_nft_scripts_and_parses_counters() {
+    fn builds_ipv4_and_ipv6_nft_ef_cs1_scripts_and_parses_counters() {
         let v4 = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(114, 114, 114, 114), 443));
-        let s4 = build_nft_ef_script("pppoe-wan", v4, 54321).unwrap();
-        assert!(s4.contains("table inet zora_bufferbloat"));
-        assert!(s4.contains("priority mangle - 5; policy accept;"));
-        assert!(s4.contains("oifname \"pppoe-wan\" ip daddr 114.114.114.114 tcp sport 54321 tcp dport 443 counter ip dscp set ef"));
+        let s4_ef = build_nft_ef_cs1_script("pppoe-wan", v4, 54321, None).unwrap();
+        assert!(s4_ef.contains("table inet zora_bufferbloat"));
+        assert!(s4_ef.contains("priority mangle - 5; policy accept;"));
+        assert!(s4_ef.contains("oifname \"pppoe-wan\" ip daddr 114.114.114.114 tcp sport 54321 tcp dport 443 counter ip dscp set ef comment \"bb:ef\""));
+        assert!(!s4_ef.contains("bb:cs1"));
+
+        let s4_dual = build_nft_ef_cs1_script("pppoe-wan", v4, 54321, Some((v4, 54322))).unwrap();
+        assert!(s4_dual.contains("tcp sport 54321 tcp dport 443 counter ip dscp set ef comment \"bb:ef\""));
+        assert!(s4_dual.contains("tcp sport 54322 tcp dport 443 counter ip dscp set cs1 comment \"bb:cs1\""));
 
         let v6 = SocketAddr::V6(SocketAddrV6::new(
             Ipv6Addr::new(0x2400, 0x3200, 0, 0, 0, 0, 0, 1),
@@ -540,21 +594,24 @@ qdisc cake 8002: root refcnt 2 bandwidth 50Mbit diffserv4 nat
             0,
             0,
         ));
-        let s6 = build_nft_ef_script("eth0.2", v6, 40000).unwrap();
-        assert!(s6.contains("oifname \"eth0.2\" ip6 daddr 2400:3200::1 tcp sport 40000 tcp dport 443 counter ip6 dscp set ef"));
+        let s6 = build_nft_ef_cs1_script("eth0.2", v6, 40000, Some((v6, 40001))).unwrap();
+        assert!(s6.contains("oifname \"eth0.2\" ip6 daddr 2400:3200::1 tcp sport 40000 tcp dport 443 counter ip6 dscp set ef comment \"bb:ef\""));
+        assert!(s6.contains("oifname \"eth0.2\" ip6 daddr 2400:3200::1 tcp sport 40001 tcp dport 443 counter ip6 dscp set cs1 comment \"bb:cs1\""));
 
-        assert!(build_nft_ef_script("bad iface", v4, 54321).is_err());
-        assert!(build_nft_ef_script("pppoe-wan", v4, 0).is_err());
+        assert!(build_nft_ef_cs1_script("bad iface", v4, 54321, None).is_err());
+        assert!(build_nft_ef_cs1_script("pppoe-wan", v4, 0, None).is_err());
+        assert!(build_nft_ef_cs1_script("pppoe-wan", v4, 54321, Some((v4, 0))).is_err());
 
         let nft_list = "\
 table inet zora_bufferbloat {
     chain post {
         type filter hook postrouting priority mangle - 5; policy accept;
-        oifname \"pppoe-wan\" ip daddr 114.114.114.114 tcp sport 54321 tcp dport 443 counter packets 37 bytes 2960 ip dscp set ef
+        oifname \"pppoe-wan\" ip daddr 114.114.114.114 tcp sport 54321 tcp dport 443 counter packets 37 bytes 2960 ip dscp set ef comment \"bb:ef\"
+        oifname \"pppoe-wan\" ip daddr 114.114.114.114 tcp sport 54322 tcp dport 443 counter packets 29 bytes 2320 ip dscp set cs1 comment \"bb:cs1\"
     }
 }
 ";
-        assert_eq!(parse_nft_counter_packets(nft_list), 37);
-        assert_eq!(parse_nft_counter_packets("table inet zora_bufferbloat {}"), 0);
+        assert_eq!(parse_nft_dscp_counters(nft_list), (37, 29));
+        assert_eq!(parse_nft_dscp_counters("table inet zora_bufferbloat {}"), (0, 0));
     }
 }
