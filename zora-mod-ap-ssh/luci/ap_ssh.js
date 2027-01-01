@@ -1081,34 +1081,99 @@ return baseclass.extend({
 		}
 		var cfg = normalizeRoamingConfig(roaming.config);
 		var rd = (roaming.readiness && typeof roaming.readiness === 'object') ? roaming.readiness : {};
+		var perApRd = asArray(rd.per_ap);
 		var crossWarns = asArray(rd.cross_ap_warnings).filter(Boolean);
 		var sticky = asArray(roaming.sticky_clients);
 		var events = asArray(roaming.events).slice().sort(function(a, b) {
 			return (Number(b && b.ts) || 0) - (Number(a && a.ts) || 0);
 		});
 		var canSteer = !!cfg.active_steering_enabled;
-		var autoPill = roaming.single_ap_guarded
-			? statusPillHtml('is-muted', en ? 'Single-AP Guard' : '单 AP 保护', 'is-xs')
-			: ((cfg.active_steering_enabled && cfg.auto_steer_enabled)
-				? statusPillHtml('is-ok', en ? 'Auto-Roam: On' : '自动漫游: 开', 'is-xs')
-				: statusPillHtml('is-muted', en ? 'Auto-Roam: Off' : '自动漫游: 关', 'is-xs'));
+		var min5g = cfg.min_rssi_5g;
+		var min24g = cfg.min_rssi_24g;
+		var presetKey = cfg.preset || detectRoamingPreset(min5g, min24g);
+		var presetLabels = {
+			aggressive: en ? 'Aggressive' : '激进',
+			balanced: en ? 'Balanced' : '均衡',
+			conservative: en ? 'Conservative' : '保守',
+			custom: en ? 'Custom' : '自定义'
+		};
+		var presetLabel = presetLabels[presetKey] || presetLabels.custom;
+
+		var k11 = !!rd.k11, v11 = !!rd.v11, r11 = !!rd.r11;
+		var readyCnt = (k11 ? 1 : 0) + (v11 ? 1 : 0) + (r11 ? 1 : 0);
+		var rrmCount = Math.max(0, Number(rd.rrm_sta_count) || 0);
+		var btmCount = Math.max(0, Number(rd.btm_sta_count) || 0);
+		if (!rrmCount && !btmCount && perApRd.length) {
+			perApRd.forEach(function(item) {
+				if (!item || typeof item !== 'object') return;
+				rrmCount += Math.max(0, Number(item.rrm_sta_count) || 0);
+				btmCount += Math.max(0, Number(item.btm_sta_count) || 0);
+			});
+		}
+		var protoSubTxt = (rrmCount > 0 || btmCount > 0)
+			? (rrmCount + ' 11k · ' + btmCount + ' 11v')
+			: (en ? (readyCnt + '/3 ready') : ('已就绪 ' + readyCnt + '/3'));
+		var protoDot = function(ok, lbl) {
+			return '<span style="display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-sm);font-weight:600;color:' + (ok ? 'var(--ink-primary)' : 'var(--ink-muted)') + ';">' +
+				'<span class="z-status-dot" style="background:' + (ok ? 'var(--ok)' : 'var(--ink-muted)') + ';opacity:' + (ok ? '1' : '0.45') + ';" aria-hidden="true"></span>' +
+				esc(lbl) +
+			'</span>';
+		};
+
+		var singleGuarded = !!roaming.single_ap_guarded;
+		var autoActive = !singleGuarded && !!(cfg.active_steering_enabled && cfg.auto_steer_enabled);
+		var onlineApCount = 0;
+		asArray(d && d.health).forEach(function(h) {
+			if (h && String(h.status || '').toLowerCase() === 'online') onlineApCount++;
+		});
+		if (!onlineApCount && roaming.online_ap_count != null && isFinite(Number(roaming.online_ap_count))) {
+			onlineApCount = Math.max(0, Math.round(Number(roaming.online_ap_count)));
+		}
+		var autoValHtml = autoActive
+			? ('<span style="color:var(--ok);">' + esc(en ? 'Active' : '已开启') + '</span>')
+			: (singleGuarded
+				? ('<span style="color:var(--ink-primary);">' + esc(en ? 'Single AP' : '单 AP 保护') + '</span>')
+				: ('<span style="color:var(--ink-muted);">' + esc(en ? 'Off' : '未开启') + '</span>'));
+		var autoSubTxt = (autoActive || singleGuarded) && onlineApCount > 0
+			? (en ? (onlineApCount + ' AP online') : (onlineApCount + ' 台在线 AP'))
+			: (cfg.active_steering_enabled
+				? (en ? 'Manual steer ready' : '手动引导可用')
+				: (en ? 'Read-only monitor' : '仅只读观测'));
+
+		var kpiCellStyle = 'padding:9px 11px;border-radius:12px;background:var(--surface-recessed);border:1px solid var(--hairline);display:flex;flex-direction:column;gap:4px;min-width:0;';
+		var emptyBarStyle = 'padding:10px 12px;border-radius:10px;background:var(--surface-recessed);font-size:var(--fs-xs);color:var(--ink-muted);text-align:center;';
 
 		var summaryHtml =
-			'<div class="surface-recessed" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:8px 10px;border-radius:12px;background:var(--surface-recessed);border:1px solid var(--hairline);">' +
-				'<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">' +
-					'<span class="z-tag is-mono tabular">' + esc('5G ' + cfg.min_rssi_5g + ' / 2.4G ' + cfg.min_rssi_24g + ' dBm') + '</span>' +
-					statusPillHtml(rd.k11 ? 'is-ok' : 'is-muted', '11k', 'is-xs') +
-					statusPillHtml(rd.v11 ? 'is-ok' : 'is-muted', '11v', 'is-xs') +
-					statusPillHtml(rd.r11 ? 'is-ok' : 'is-muted', '11r', 'is-xs') +
-					autoPill +
+			'<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0;">' +
+				'<div style="' + kpiCellStyle + '">' +
+					'<span style="font-size:var(--fs-xs);color:var(--ink-muted);font-weight:500;">' + esc(en ? 'Threshold' : '切换阈值') + '</span>' +
+					'<div class="mono tabular" style="font-size:var(--fs-title);font-weight:600;color:var(--ink-primary);line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
+						esc(min5g + ' / ' + min24g) +
+						'<span style="font-size:var(--fs-xs);font-weight:500;color:var(--ink-muted);margin-left:3px;">dBm</span>' +
+					'</div>' +
+					'<span style="font-size:var(--fs-xs);color:var(--ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc('5G / 2.4G · ' + presetLabel) + '</span>' +
 				'</div>' +
-				'<button type="button" class="btn-ghost is-xs" data-ap-goto-roam-cfg="1">' + esc(en ? 'Policy' : '策略') + '</button>' +
+				'<div style="' + kpiCellStyle + '">' +
+					'<span style="font-size:var(--fs-xs);color:var(--ink-muted);font-weight:500;">' + esc(en ? 'Protocols' : '漫游协议') + '</span>' +
+					'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;line-height:1.25;min-height:18px;">' +
+						protoDot(k11, '11k') + protoDot(v11, '11v') + protoDot(r11, '11r') +
+					'</div>' +
+					'<span class="tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(protoSubTxt) + '</span>' +
+				'</div>' +
+				'<div style="' + kpiCellStyle + '">' +
+					'<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;">' +
+						'<span style="font-size:var(--fs-xs);color:var(--ink-muted);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(en ? 'Auto-Roam' : '自动漫游') + '</span>' +
+						'<button type="button" data-ap-open-roam-policy="1" style="appearance:none;background:none;border:0;padding:0;margin:0;font-size:var(--fs-xs);font-weight:500;color:var(--accent);cursor:pointer;white-space:nowrap;flex-shrink:0;">' + esc(en ? 'Policy →' : '配置 →') + '</button>' +
+					'</div>' +
+					'<div style="font-size:var(--fs-title);font-weight:600;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + autoValHtml + '</div>' +
+					'<span class="tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(autoSubTxt) + '</span>' +
+				'</div>' +
 			'</div>';
 
 		var warnHtml = crossWarns.length
-			? ('<div style="display:flex;align-items:flex-start;gap:6px;padding:6px 10px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);font-size:var(--fs-xs);color:var(--ink-secondary);">' +
-				statusPillHtml('is-warn', en ? 'Notice' : '提示', 'is-xs') +
-				'<span style="min-width:0;line-height:1.4;">' + esc(crossWarns.join(' · ')) + '</span>' +
+			? ('<div style="display:flex;align-items:flex-start;gap:7px;padding:7px 10px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);font-size:var(--fs-xs);color:var(--ink-secondary);line-height:1.45;">' +
+				'<span class="z-status-dot" style="background:var(--warn);margin-top:5px;flex-shrink:0;" aria-hidden="true"></span>' +
+				'<span style="min-width:0;">' + esc(crossWarns.join(' · ')) + '</span>' +
 			'</div>')
 			: '';
 
@@ -1147,7 +1212,7 @@ return baseclass.extend({
 				'</div>' +
 				'<button type="button" class="btn-ghost is-xs" data-ap-steer-mac="' + esc(sc.mac || '') + '" data-ap-steer-ap="' + esc(sc.ap_id || '') + '" data-ap-steer-iface="' + esc(sc.iface || '') + '" data-ap-steer-target-ap="' + esc(sc.recommended_ap_id || '') + '" data-ap-steer-target-bssid="' + esc(sc.recommended_bssid || '') + '" title="' + esc(canSteer ? (en ? 'Steer client now' : '立即引导该终端漫游') : lockedTip) + '">' + esc(en ? 'Steer' : '引导') + '</button>' +
 			'</div>';
-		}).join('') + '</div>') : ('<div class="z-empty is-inline">' + esc(en ? 'All wireless clients look healthy — no sticky stations' : '当前所有无线终端信号良好，无粘滞设备') + '</div>');
+		}).join('') + '</div>') : ('<div style="' + emptyBarStyle + '">' + esc(en ? 'All wireless clients look healthy — no sticky stations' : '当前所有无线终端信号良好，无粘滞设备') + '</div>');
 
 		var eventsRowsHtml = events.length ? ('<div style="display:flex;flex-direction:column;gap:4px;max-height:155px;overflow-y:auto;">' + events.map(function(evItem) {
 			if (!evItem || typeof evItem !== 'object') return '';
@@ -1182,22 +1247,29 @@ return baseclass.extend({
 					(mTag ? ('<span class="z-tag is-mono">' + esc(mTag) + '</span>') : '') +
 				'</div>' +
 			'</div>';
-		}).join('') + '</div>') : ('<div class="z-empty is-inline">' + esc(en ? 'No roaming or reconnect events recorded yet' : '暂无漫游或重连记录') + '</div>');
+		}).join('') + '</div>') : ('<div style="' + emptyBarStyle + '">' + esc(en ? 'No roaming or reconnect events recorded yet' : '暂无漫游或重连记录') + '</div>');
 
-		return '<div class="zora-ap-stack" style="gap:8px;">' +
+		var stickyCountHtml = sticky.length > 0
+			? statusPillHtml('is-warn', String(sticky.length), 'is-xs mono tabular')
+			: '<span class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);">· 0</span>';
+		var eventsCountHtml = events.length > 0
+			? '<span class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);">· ' + esc(String(events.length)) + '</span>'
+			: '<span class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);">· 0</span>';
+
+		return '<div class="zora-ap-stack" style="gap:10px;">' +
 			summaryHtml +
 			warnHtml +
 			'<div style="display:flex;flex-direction:column;gap:5px;">' +
 				'<div style="display:flex;align-items:center;gap:6px;">' +
-					'<span class="zora-ap-section-lbl">' + esc(en ? 'Sticky Clients' : '粘滞 / 错配终端') + '</span>' +
-					'<span class="z-tag is-mono tabular">' + esc(String(sticky.length)) + '</span>' +
+					'<span style="font-size:var(--fs-sm);font-weight:500;color:var(--ink-secondary);">' + esc(en ? 'Sticky Clients' : '粘滞 / 错配终端') + '</span>' +
+					stickyCountHtml +
 				'</div>' +
 				stickyRowsHtml +
 			'</div>' +
 			'<div style="display:flex;flex-direction:column;gap:5px;">' +
 				'<div style="display:flex;align-items:center;gap:6px;">' +
-					'<span class="zora-ap-section-lbl">' + esc(en ? 'Recent Roaming & Reconnects' : '最近漫游 / 重连') + '</span>' +
-					'<span class="z-tag is-mono tabular">' + esc(String(events.length)) + '</span>' +
+					'<span style="font-size:var(--fs-sm);font-weight:500;color:var(--ink-secondary);">' + esc(en ? 'Recent Roaming & Reconnects' : '最近漫游 / 重连') + '</span>' +
+					eventsCountHtml +
 				'</div>' +
 				eventsRowsHtml +
 			'</div>' +
@@ -1334,7 +1406,7 @@ return baseclass.extend({
 					self.renderCard(host);
 					return;
 				}
-				var roamCfgBtn = t.closest('[data-ap-goto-roam-cfg]');
+				var roamCfgBtn = t.closest('[data-ap-open-roam-policy], [data-ap-goto-roam-cfg]');
 				if (roamCfgBtn) {
 					self._openRoamingSettings(host, 'roaming');
 					return;
