@@ -498,7 +498,7 @@ function renderLearnedInnerHtml(items) {
 			'</div>' +
 			'<div class="zora-inline-form">' +
 				'<input type="text" class="zora-input" data-gb-label-input="' + esc(id) + '" value="' + esc(label) + '" placeholder="' + esc(placeholder) + '" style="min-width:120px;flex:1 1 140px;">' +
-				'<button type="button" class="micro-pill" data-gb-label-save="' + esc(id) + '" style="cursor:pointer;">' + esc(L('保存标签', 'Save Label')) + '</button>' +
+				'<button type="button" class="btn-ghost" data-gb-label-save="' + esc(id) + '">' + esc(L('保存标签', 'Save Label')) + '</button>' +
 			'</div>' +
 		'</div>';
 	}).join('');
@@ -895,7 +895,7 @@ return baseclass.extend({
 						'<div class="zora-ag-editor">' +
 							'<div style="display:flex;gap:6px;align-items:center;min-width:0;">' +
 								'<input type="text" class="zora-input" id="zora-gb-dev-filter" autocomplete="off" style="flex:1 1 auto;min-width:0;" placeholder="' + esc(L('搜索设备名或 IP，亦可输入 IPv4 回车添加…', 'Search device name or IP, or type IPv4 and press Enter…')) + '" aria-label="' + esc(L('搜索局域网设备或输入 IPv4', 'Search LAN devices or enter IPv4')) + '">' +
-								'<button type="button" class="btn-ghost is-sm" id="zora-gb-dev-add" style="flex-shrink:0;">' + esc(L('添加', 'Add')) + '</button>' +
+								'<button type="button" class="btn-ghost" id="zora-gb-dev-add" style="flex-shrink:0;">' + esc(L('添加', 'Add')) + '</button>' +
 							'</div>' +
 							'<div class="zora-ag-pool" id="zora-gb-dev-pool" style="max-height:156px;">' + renderPickerPoolHtml(picker) + '</div>' +
 						'</div>' +
