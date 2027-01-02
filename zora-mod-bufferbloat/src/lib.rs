@@ -36,9 +36,9 @@ use zora_module::{
 };
 
 use crate::engine::{
-    builtin_presets, execute_benchmark, normalize_test_mode, now_unix_secs, timing_for_mode,
-    BufferbloatConfig, BufferbloatRunRecord, CustomSource, LiveRunState, RunTiming, ScenarioScores,
-    MAX_CUSTOM_SOURCES, MAX_HISTORY, MAX_NOTE_CHARS, MAX_WARMUP_MS,
+    builtin_presets, execute_benchmark, normalize_preset_id, normalize_test_mode, now_unix_secs,
+    timing_for_mode, BufferbloatConfig, BufferbloatRunRecord, CustomSource, LiveRunState,
+    RunTiming, ScenarioScores, MAX_CUSTOM_SOURCES, MAX_HISTORY, MAX_NOTE_CHARS, MAX_WARMUP_MS,
 };
 use crate::http::ParsedUrl;
 
@@ -632,6 +632,9 @@ impl BufferbloatModule {
                 next.preset_id = clean.to_string();
             }
         }
+        if !next.custom_sources.iter().any(|s| s.id == next.preset_id) {
+            next.preset_id = normalize_preset_id(&next.preset_id).to_string();
+        }
         if let Some(mode) = params.get("test_mode").and_then(Value::as_str) {
             next.test_mode = normalize_test_mode(mode).to_string();
         }
@@ -976,6 +979,14 @@ impl ZoraModule for BufferbloatModule {
             .unwrap_or_default();
         cfg.test_mode = normalize_test_mode(&cfg.test_mode).to_string();
         cfg.warmup_ms = cfg.warmup_ms.min(MAX_WARMUP_MS);
+        let mut migrated_preset = false;
+        if !cfg.custom_sources.iter().any(|s| s.id == cfg.preset_id.trim()) {
+            let mapped = normalize_preset_id(&cfg.preset_id);
+            if mapped != cfg.preset_id {
+                cfg.preset_id = mapped.to_string();
+                migrated_preset = true;
+            }
+        }
         let mut hist = read_json_confined::<Vec<BufferbloatRunRecord>>(
             &confined,
             HISTORY_FILE,
@@ -992,6 +1003,9 @@ impl ZoraModule for BufferbloatModule {
             st.history = hist.clone();
             st.confined = Some(confined);
             st.storage_dir = Some(storage_dir);
+            if migrated_preset {
+                let _ = st.persist_config();
+            }
         }
         {
             let mut lv = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -1394,7 +1408,7 @@ mod tests {
         let m = module_manifest();
         validate_manifest(&m).expect("manifest must validate");
         assert_eq!(m.id, "zora.bufferbloat");
-        assert_eq!(m.version, "0.2.1");
+        assert_eq!(m.version, "0.2.2");
         assert_eq!(m.kind, ModuleKind::L2);
         assert_eq!(m.scope, ModuleScope::Remote);
         assert_eq!(m.min_zorad_version.as_deref(), Some("4.4.0"));
@@ -1706,13 +1720,27 @@ mod tests {
             panic!("expected Read response");
         };
         let presets = data["presets"].as_array().expect("presets array");
-        assert!(presets.len() >= 6);
-        // No preset should hardcode LAN 192.168.1.80; Cloudflare & cn_dual must carry explicit warning.
+        assert_eq!(presets.len(), 4);
+        // No preset should hardcode LAN 192.168.1.80; 3 bidirectional + 1 download-only; Cloudflare & cn_dual carry explicit warnings.
         let mut saw_cf_warn = false;
         let mut saw_cn_dual = false;
+        let mut saw_apple_bidir = false;
+        let mut bidir_count = 0usize;
+        let mut dl_only_count = 0usize;
         for p in presets {
             let s = p.to_string();
             assert!(!s.contains("192.168.1.80"), "preset must not hardcode LAN IP");
+            let has_ul = !p["upload_url"].as_str().unwrap_or("").is_empty();
+            if has_ul {
+                bidir_count += 1;
+            } else {
+                dl_only_count += 1;
+            }
+            if p["id"] == "apple_cn" {
+                saw_apple_bidir = !p["download_url"].as_str().unwrap_or("").is_empty()
+                    && p["upload_url"].as_str() == Some("https://mensura.cdn-apple.com/api/v1/gm/slurp")
+                    && p["proxy_warning"].is_null();
+            }
             if p["id"] == "cloudflare" {
                 saw_cf_warn = p["proxy_warning"]
                     .as_str()
@@ -1721,11 +1749,40 @@ mod tests {
             }
             if p["id"] == "cn_dual" {
                 saw_cn_dual = !p["download_url"].as_str().unwrap_or("").is_empty()
-                    && !p["upload_url"].as_str().unwrap_or("").is_empty();
+                    && has_ul
+                    && p["proxy_warning"]
+                        .as_str()
+                        .map(|w| !w.is_empty())
+                        .unwrap_or(false);
             }
         }
+        assert_eq!(bidir_count, 3, "expected 3 bidirectional presets");
+        assert_eq!(dl_only_count, 1, "expected 1 download-only preset");
+        assert!(saw_apple_bidir, "apple_cn default must be bidirectional with mensura /slurp");
         assert!(saw_cf_warn, "cloudflare preset must include explicit warning");
-        assert!(saw_cn_dual, "cn_dual preset must configure both download and upload URLs");
+        assert!(saw_cn_dual, "cn_dual preset must configure both download and upload URLs with warning");
+
+        // Legacy removed presets ustc_cn / tuna_cn migrate seamlessly via config_set & start().
+        let mig_ustc = module
+            .write_action("config_set", &json!({ "preset_id": "ustc_cn" }))
+            .expect("config_set ustc_cn must migrate");
+        assert_eq!(mig_ustc["config"]["preset_id"], "apple_cn");
+        let mig_tuna = module
+            .write_action("config_set", &json!({ "preset_id": "tuna_cn" }))
+            .expect("config_set tuna_cn must migrate");
+        assert_eq!(mig_tuna["config"]["preset_id"], "apple_cn");
+
+        // Verify start() auto-migrates persisted legacy config.json containing ustc_cn.
+        let mig_root = TempRoot::new("legacy-preset-start");
+        let mig_data = mig_root.0.join("data");
+        fs::create_dir_all(&mig_data).unwrap();
+        fs::write(mig_data.join("config.json"), r#"{"preset_id":"ustc_cn"}"#).unwrap();
+        let mut mig_mod = BufferbloatModule::new(BufferbloatRuntimeConfig::new(&mig_root.0));
+        let mig_ctx = ModuleContext::new(&mig_root.0, MODULE_ID);
+        mig_mod.start(&mig_ctx).unwrap();
+        let mig_cfg = mig_mod.read_action("config_get", &json!({})).unwrap();
+        assert_eq!(mig_cfg["config"]["preset_id"], "apple_cn");
+        mig_mod.stop(&mig_ctx).unwrap();
 
         // Config overrides & test_mode/warmup/dscp validation.
         let cfg_upd = module

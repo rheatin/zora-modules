@@ -19,8 +19,8 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 /// Fixed 64 KiB static payload reused by all upload workers (zero heap allocation).
 pub static UPLOAD_CHUNK: [u8; 65536] = [0x5A; 65536];
 
-/// Per-request upload body size (4 MiB) looped until the upload phase deadline.
-pub const UPLOAD_REQ_BYTES: usize = 4 * 1024 * 1024;
+/// Per-request upload body size (1 MiB) looped until the upload phase deadline.
+pub const UPLOAD_REQ_BYTES: usize = 1024 * 1024;
 
 /// Maximum redirects followed for GET download streams.
 const MAX_REDIRECTS: usize = 3;

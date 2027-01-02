@@ -202,34 +202,24 @@ function dscpLabel(status) {
 }
 var PRESET_EN_META = {
 	apple_cn: {
-		name: 'Apple CDN + HiCloud 204 (Direct 1G)',
-		desc: 'Direct Apple CDN downlink saturating Gigabit WAN + low-latency HiCloud 204 probe; no default upload URL (upload skipped unless configured in Settings).',
+		name: 'Apple CN Bidirectional (Recommended)',
+		desc: 'Direct Apple mensura CN CDN bidirectional test (Gigabit DL + /slurp UL) + low-latency HiCloud 204 probe.',
 		warn: ''
 	},
 	cn_dual: {
-		name: 'Apple CDN DL + Cloudflare UL',
-		desc: 'Direct Apple CDN downlink + Cloudflare upload + HiCloud 204 probe for out-of-the-box DL/UL/RRUL testing.',
-		warn: 'Note: Upload targets Cloudflare (__up). If proxy routing is active, upload traffic may traverse the proxy instead of direct WAN; override upload URL in Settings if needed.'
-	},
-	aliyun_cn: {
-		name: 'Aliyun Mirror + HiCloud 204',
-		desc: 'Aliyun mirror fallback download source (~300+ Mbps single-stream); configure custom upload URL if needed.',
-		warn: ''
-	},
-	ustc_cn: {
-		name: 'USTC Mirror + Apple Captive',
-		desc: 'USTC open-source mirror download + Apple Captive probe; custom upload URL required for uplink.',
-		warn: ''
-	},
-	tuna_cn: {
-		name: 'TUNA Mirror + Apple Captive',
-		desc: 'Tsinghua TUNA mirror download + Apple Captive probe; custom upload URL required for uplink.',
-		warn: ''
+		name: 'CN Download + Cloudflare Upload',
+		desc: 'Direct Apple CDN downlink + Cloudflare upload + HiCloud 204 probe for alternate uplink comparison.',
+		warn: 'Upload uses Cloudflare edge; if proxy routing matches, uplink reflects the proxy path.'
 	},
 	cloudflare: {
-		name: 'Cloudflare Speedtest (DL + UL)',
-		desc: 'Bidirectional download and upload benchmark via Cloudflare global edge.',
-		warn: 'Warning: Direct Cloudflare traffic from Mainland CN may under-saturate or hit proxy routing, and high concurrency on __up may trigger 403/rate limits.'
+		name: 'Cloudflare Global Bidirectional',
+		desc: 'Cloudflare global edge bidirectional download, upload, and latency probe.',
+		warn: 'Cloudflare nodes from Mainland CN may hit proxy routing or cross-border paths.'
+	},
+	aliyun_cn: {
+		name: 'Aliyun CN Mirror (Download Only)',
+		desc: 'Aliyun CN mirror download-only baseline + HiCloud 204 probe; no default upload URL (override in Settings if needed).',
+		warn: ''
 	}
 };
 function localizeSourceName(sourceId, rawName) {
@@ -348,8 +338,8 @@ function localizeFooterNote(msg, rec) {
 	if (raw.indexOf('未检测到活跃 diffserv 队列') >= 0) return 'DSCP probe packets were tagged, but no active diffserv qdisc was detected on WAN — enable QoSmate or SQM CAKE (diffserv4).';
 	if (raw.indexOf('DSCP 三轨隔离生效') >= 0) return 'DSCP 3-track isolation verified: EF & CS0 outperformed CS1 Bulk under load.';
 	if (raw.indexOf('DSCP EF 优先队列生效') >= 0) return 'DSCP EF priority queue verified: realtime traffic stayed isolated under load.';
-	if (raw.indexOf('Cloudflare (__up)') >= 0) return PRESET_EN_META.cn_dual.warn;
-	if (raw.indexOf('国内直连 Cloudflare') >= 0) return PRESET_EN_META.cloudflare.warn;
+	if (raw.indexOf('Cloudflare (__up)') >= 0 || raw.indexOf('上传使用 Cloudflare 节点') >= 0) return PRESET_EN_META.cn_dual.warn;
+	if (raw.indexOf('国内直连 Cloudflare') >= 0 || raw.indexOf('Cloudflare 节点在国内') >= 0) return PRESET_EN_META.cloudflare.warn;
 	return raw;
 }
 function scenarioLevelInfo(item) {
@@ -1588,6 +1578,7 @@ return baseclass.extend({
 							'<label class="zora-field"><span>' + esc(L('上传 URL 覆盖（可选）', 'Upload URL Override (optional)')) + '</span><input type="url" class="zora-input mono" id="zora-bb-cfg-ul-ov" value="' + esc(cfg.upload_url_override || '') + '" placeholder="' + esc(L('留空使用测速源默认上传 URL', 'Leave blank to use source default')) + '"></label>' +
 							'<label class="zora-field"><span>' + esc(L('探针 URL 覆盖（可选）', 'Probe URL Override (optional)')) + '</span><input type="url" class="zora-input mono" id="zora-bb-cfg-probe-ov" value="' + esc(cfg.probe_url_override || '') + '" placeholder="' + esc(L('留空使用测速源默认探针 URL', 'Leave blank to use source default')) + '"></label>' +
 						'</div>' +
+						'<div class="zora-field-hint">' + esc(L('提示：国内运营商公开无鉴权上传口普遍已关闭，若需满速打满百兆电信/联通/移动上行，可填入自建 VPS/NAS 的任意 HTTP 200/204 POST 端点（如 Nginx return 204）', 'Tip: Public unauthenticated CN ISP upload endpoints are mostly closed; to saturate 100M+ domestic upstream, point Upload URL to any HTTP 200/204 POST sink (e.g. Nginx return 204)')) + '</div>' +
 					'</div>' +
 
 					'<div style="border-radius:14px;background:var(--surface-recessed);border:1px solid var(--hairline);padding:12px;display:flex;flex-direction:column;gap:10px;">' +

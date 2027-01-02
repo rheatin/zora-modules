@@ -46,15 +46,23 @@ pub struct PresetSource {
     pub proxy_warning: Option<String>,
 }
 
+/// Map removed legacy builtin preset IDs (`ustc_cn`, `tuna_cn`) cleanly to `"apple_cn"`.
+pub fn normalize_preset_id(id: &str) -> &str {
+    match id.trim() {
+        "ustc_cn" | "tuna_cn" => "apple_cn",
+        other => other,
+    }
+}
+
 pub fn builtin_presets() -> Vec<PresetSource> {
     vec![
         PresetSource {
             id: "apple_cn".to_string(),
-            name: "Apple CDN + HiCloud 204 (推荐直连千兆)".to_string(),
+            name: "Apple CN 双向 (推荐)".to_string(),
             download_url: "https://mensura.cdn-apple.com/api/v1/gm/large".to_string(),
-            upload_url: String::new(),
+            upload_url: "https://mensura.cdn-apple.com/api/v1/gm/slurp".to_string(),
             probe_url: "https://connectivitycheck.platform.hicloud.com/generate_204".to_string(),
-            note: "Apple CDN 国内直连可打满千兆下行 + HiCloud 204 低延迟探针；未配置默认上传源（上传阶段将如实标记为 skipped，可在高级配置添加自定义上传源）".to_string(),
+            note: "Apple 官方 mensura 国内 CDN 双向测速（千兆下行 + /slurp 上行）+ HiCloud 204 低延迟探针，默认开箱即测上下行".to_string(),
             proxy_warning: None,
         },
         PresetSource {
@@ -63,48 +71,28 @@ pub fn builtin_presets() -> Vec<PresetSource> {
             download_url: "https://mensura.cdn-apple.com/api/v1/gm/large".to_string(),
             upload_url: "https://speed.cloudflare.com/__up".to_string(),
             probe_url: "https://connectivitycheck.platform.hicloud.com/generate_204".to_string(),
-            note: "Apple CDN 国内直连千兆下行 + Cloudflare 双向上传 + HiCloud 204 探针，开箱一键测完上下行".to_string(),
+            note: "Apple CDN 国内直连千兆下行 + Cloudflare 上行 + HiCloud 204 探针，适合对比备选上传节点".to_string(),
             proxy_warning: Some(
-                "提示：上传目标为 Cloudflare (__up)，若路由器启用了代理分流，上行流量可能经由代理出口而非直连 WAN；可在高级设置中覆盖上传 URL".to_string(),
+                "上传使用 Cloudflare 节点；若命中代理分流，测得上行含代理链路".to_string(),
             ),
-        },
-        PresetSource {
-            id: "aliyun_cn".to_string(),
-            name: "阿里云镜像 + HiCloud 204".to_string(),
-            download_url: "https://mirrors.aliyun.com/debian/ls-lR.gz".to_string(),
-            upload_url: String::new(),
-            probe_url: "https://connectivitycheck.platform.hicloud.com/generate_204".to_string(),
-            note: "阿里云开源镜像备选下载源（单线程约 300 Mbps+）；上传需自定义".to_string(),
-            proxy_warning: None,
-        },
-        PresetSource {
-            id: "ustc_cn".to_string(),
-            name: "中科大镜像 + Apple Captive".to_string(),
-            download_url: "https://mirrors.ustc.edu.cn/debian/dists/stable/main/binary-amd64/Packages.xz".to_string(),
-            upload_url: String::new(),
-            probe_url: "https://captive.apple.com/hotspot-detect.html".to_string(),
-            note: "中科大开源镜像备选下载源 + Apple Captive 探针；上传需自定义".to_string(),
-            proxy_warning: None,
-        },
-        PresetSource {
-            id: "tuna_cn".to_string(),
-            name: "清华 TUNA 镜像 + Apple Captive".to_string(),
-            download_url: "https://mirrors.tuna.tsinghua.edu.cn/debian/dists/stable/main/binary-amd64/Packages.xz".to_string(),
-            upload_url: String::new(),
-            probe_url: "https://captive.apple.com/hotspot-detect.html".to_string(),
-            note: "清华大学 TUNA 开源镜像备选下载源 + Apple Captive 探针；上传需自定义".to_string(),
-            proxy_warning: None,
         },
         PresetSource {
             id: "cloudflare".to_string(),
-            name: "Cloudflare Speedtest (含上传)".to_string(),
+            name: "Cloudflare 全球双向".to_string(),
             download_url: "https://speed.cloudflare.com/__down?bytes=50000000".to_string(),
             upload_url: "https://speed.cloudflare.com/__up".to_string(),
             probe_url: "https://speed.cloudflare.com/__down?bytes=0".to_string(),
-            note: "支持下载与上传双向测试（Cloudflare 全球边缘节点）".to_string(),
-            proxy_warning: Some(
-                "警告：国内直连 Cloudflare 可能跑不满带宽或命中代理分流（测到的是代理节点而非真实宽带），且高并发 __up 可能触发 403/限流".to_string(),
-            ),
+            note: "Cloudflare 全球边缘节点双向测速与探针，适合海外或跨境链路基准评估".to_string(),
+            proxy_warning: Some("Cloudflare 节点在国内可能命中代理或跨境路由".to_string()),
+        },
+        PresetSource {
+            id: "aliyun_cn".to_string(),
+            name: "阿里云国内镜像 (仅下载)".to_string(),
+            download_url: "https://mirrors.aliyun.com/debian/ls-lR.gz".to_string(),
+            upload_url: String::new(),
+            probe_url: "https://connectivitycheck.platform.hicloud.com/generate_204".to_string(),
+            note: "阿里云开源镜像国内单向下行基线 + HiCloud 204 探针；未配置默认上传源（可在设置中覆盖自定义上传 URL）".to_string(),
+            proxy_warning: None,
         },
     ]
 }
@@ -231,10 +219,15 @@ impl BufferbloatConfig {
     }
 
     pub fn resolve_source(&self, override_id: Option<&str>) -> Result<ResolvedSource, String> {
-        let wanted = override_id
+        let raw_wanted = override_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(self.preset_id.as_str());
+        let wanted = if self.custom_sources.iter().any(|s| s.id == raw_wanted) {
+            raw_wanted
+        } else {
+            normalize_preset_id(raw_wanted)
+        };
         let mut resolved = if let Some(cs) = self.custom_sources.iter().find(|s| s.id == wanted) {
             ResolvedSource {
                 id: cs.id.clone(),
@@ -2712,5 +2705,53 @@ mod tests {
         assert_eq!(rec2.dscp.status, "verified");
         assert_eq!(rec2.dscp.cs1_loaded_p50_ms, None);
         assert_eq!(rec2.dscp.cs1_delta_ms, None);
+    }
+
+    #[test]
+    fn curated_four_presets_and_legacy_preset_migration() {
+        let presets = builtin_presets();
+        assert_eq!(presets.len(), 4);
+        let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["apple_cn", "cn_dual", "cloudflare", "aliyun_cn"]);
+
+        let bidir_count = presets.iter().filter(|p| !p.upload_url.is_empty()).count();
+        let dl_only_count = presets.iter().filter(|p| p.upload_url.is_empty()).count();
+        assert_eq!(bidir_count, 3);
+        assert_eq!(dl_only_count, 1);
+
+        let apple = &presets[0];
+        assert_eq!(apple.id, "apple_cn");
+        assert_eq!(
+            apple.download_url,
+            "https://mensura.cdn-apple.com/api/v1/gm/large"
+        );
+        assert_eq!(
+            apple.upload_url,
+            "https://mensura.cdn-apple.com/api/v1/gm/slurp"
+        );
+        assert!(apple.proxy_warning.is_none());
+
+        assert!(presets[1].proxy_warning.is_some());
+        assert!(presets[2].proxy_warning.is_some());
+        assert!(presets[3].upload_url.is_empty());
+        assert!(presets[3].proxy_warning.is_none());
+
+        // Legacy removed presets ustc_cn / tuna_cn migrate seamlessly to apple_cn.
+        let cfg = BufferbloatConfig {
+            preset_id: "ustc_cn".to_string(),
+            ..BufferbloatConfig::default()
+        };
+        let r_ustc = cfg.resolve_source(None).expect("ustc_cn must migrate");
+        assert_eq!(r_ustc.id, "apple_cn");
+        assert_eq!(
+            r_ustc.upload_url,
+            "https://mensura.cdn-apple.com/api/v1/gm/slurp"
+        );
+
+        let r_tuna = cfg
+            .resolve_source(Some("tuna_cn"))
+            .expect("tuna_cn override must migrate");
+        assert_eq!(r_tuna.id, "apple_cn");
+        assert!(cfg.resolve_source(Some("nonexistent_preset")).is_err());
     }
 }
