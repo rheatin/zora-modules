@@ -1,6 +1,6 @@
 {
   "id": "zora.game.boost",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "kind": "l2",
   "scope": "local",
   "min_zorad_version": "4.4.0",
