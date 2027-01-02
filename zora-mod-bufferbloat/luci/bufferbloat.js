@@ -66,8 +66,14 @@ function ensureBbStyles() {
 		'.zora-bb-dscp.is-danger .z-status-dot{background:var(--danger);}' +
 		'.zora-bb-dscp.is-accent .z-status-dot{background:var(--accent);}' +
 		'.zora-bb-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0;padding-top:2px;}' +
-		'.zora-bb-hist-list{display:flex;flex-direction:column;gap:8px;min-width:0;}' +
-		'.zora-bb-hist-card{display:flex;flex-direction:column;gap:7px;padding:10px 12px;border-radius:12px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;}' +
+		'.zora-bb-hist-list{display:flex;flex-direction:column;gap:0;min-width:0;}' +
+		'.zora-bb-hist-card{display:flex;flex-direction:column;gap:7px;padding:10px 2px;border-radius:0;background:transparent;border:none;min-width:0;}' +
+		'.zora-bb-hist-card:not(:last-child){border-bottom:1px solid var(--hairline);}' +
+		'.zora-bb-section{display:flex;flex-direction:column;gap:10px;padding-top:14px;border-top:1px solid var(--hairline);min-width:0;}' +
+		'.zora-bb-st-list{display:flex;flex-direction:column;gap:0;min-width:0;}' +
+		'.zora-bb-st-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 4px;background:transparent;border:none;border-radius:0;min-width:0;transition:background-color var(--dur-base) var(--ease-out);}' +
+		'.zora-bb-st-row:not(:last-child){border-bottom:1px solid var(--hairline);}' +
+		'@media (hover:hover){.zora-bb-st-row:hover{background:var(--surface-recessed-hover);}}' +
 		'.zora-bb-hist-row1{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0;}' +
 		'.zora-bb-hist-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;cursor:pointer;}' +
 		'.zora-bb-hist-row2{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;min-width:0;}' +
@@ -111,9 +117,13 @@ function ensureBbStyles() {
 		'}' +
 		'@media (min-resolution:2dppx){' +
 			'.zora-bb-stepper,.zora-bb-shell .zora-bb-stepper .zora-bb-step:nth-child(n),.zora-bb-scenarios,.zora-bb-shell .zora-bb-scenarios .zora-bb-scenario:nth-child(n),.zora-bb-dscp{border-width:0.5px;}' +
+			'.zora-bb-section{border-top-width:0.5px;}' +
+			'.zora-bb-st-row:not(:last-child),.zora-bb-hist-card:not(:last-child){border-bottom-width:0.5px;}' +
 		'}' +
 		'@media (prefers-contrast:more){' +
 			'.zora-bb-stepper,.zora-bb-shell .zora-bb-stepper .zora-bb-step:nth-child(n),.zora-bb-scenarios,.zora-bb-shell .zora-bb-scenarios .zora-bb-scenario:nth-child(n),.zora-bb-dscp{border-width:1px;}' +
+			'.zora-bb-section{border-top-width:1px;}' +
+			'.zora-bb-st-row:not(:last-child),.zora-bb-hist-card:not(:last-child){border-bottom-width:1px;}' +
 		'}';
 	document.head.appendChild(st);
 }
@@ -491,6 +501,11 @@ function swapHtmlPreserveScroll(el, nextHtml, opts) {
 	var skipSame = !opts || opts.skipSame !== false;
 	var hasChildren = el.childNodes ? el.childNodes.length > 0 : Boolean(el.innerHTML);
 	if (skipSame && el._bbLastHtml === nextHtml && hasChildren) return false;
+	if (typeof window !== 'undefined' && window.ZoraShell && typeof window.ZoraShell.patchHtmlAnchored === 'function') {
+		var patched = window.ZoraShell.patchHtmlAnchored(el, nextHtml);
+		el._bbLastHtml = nextHtml;
+		return patched !== false;
+	}
 	var hasWin = typeof window !== 'undefined' && typeof window.scrollTo === 'function';
 	var prevScrollY = hasWin ? (window.scrollY != null ? window.scrollY : (window.pageYOffset || 0)) : 0;
 	var prevH = el.offsetHeight || 0;
@@ -1801,13 +1816,14 @@ return baseclass.extend({
 			}
 			var list = asArray(stState.nodes);
 			if (list.length) {
+				var rows = [];
 				list.forEach(function(node, idx) {
 					var sponsorTxt = String((node && (node.sponsor || node.name || node.host)) || 'Speedtest');
 					var locTxt = String((node && node.location) || '');
 					var rttVal = Number(node && node.rtt_ms);
 					var rttColor = (isFinite(rttVal) && rttVal <= 50) ? 'var(--ok)' : 'var(--warn)';
-					parts.push(
-						'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);">' +
+					rows.push(
+						'<div class="zora-bb-st-row">' +
 							'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1 1 200px;">' +
 								'<strong style="font-size:var(--fs-base);font-weight:600;color:var(--ink-primary);">' + esc(sponsorTxt) + '</strong>' +
 								(locTxt ? ('<span class="z-tag">' + esc(locTxt) + '</span>') : '') +
@@ -1818,6 +1834,7 @@ return baseclass.extend({
 						'</div>'
 					);
 				});
+				parts.push('<div class="zora-bb-st-list">' + rows.join('') + '</div>');
 			} else if (stState.nodes !== null && !stState.warning) {
 				parts.push('<div class="zora-muted-note" style="font-size:var(--fs-xs);">' + esc(L('未发现可达的 Speedtest 节点，请尝试更换城市或运营商关键词', 'No reachable Speedtest nodes found — try another city or ISP')) + '</div>');
 			}
@@ -1875,7 +1892,7 @@ return baseclass.extend({
 						'<div class="zora-field-hint">' + esc(L('提示：国内运营商公开无鉴权上传口普遍已关闭，若需满速打满百兆电信/联通/移动上行，可填入自建 VPS/NAS 的任意 HTTP 200/204 POST 端点（如 Nginx return 204）', 'Tip: Public unauthenticated CN ISP upload endpoints are mostly closed; to saturate 100M+ domestic upstream, point Upload URL to any HTTP 200/204 POST sink (e.g. Nginx return 204)')) + '</div>' +
 					'</div>' +
 
-					'<div style="border-radius:14px;background:var(--surface-recessed);border:1px solid var(--hairline);padding:12px;display:flex;flex-direction:column;gap:10px;">' +
+					'<div class="zora-bb-section">' +
 						'<div style="font-size:var(--fs-sm);font-weight:600;color:var(--ink-primary);">' + esc(L('Speedtest 附近节点发现', 'Discover Speedtest Nodes')) + '</div>' +
 						'<div style="display:flex;gap:6px;align-items:center;min-width:0;">' +
 							'<input type="text" class="zora-input" id="zora-bb-st-query" value="' + esc(stState.query || '') + '" style="flex:1 1 auto;min-width:0;" placeholder="' + esc(L('城市或运营商（留空自动就近）…', 'City or ISP (blank = nearest)…')) + '">' +
@@ -1885,7 +1902,7 @@ return baseclass.extend({
 						'<div id="zora-bb-st-results"' + (stVisible ? '' : ' hidden') + ' style="' + (stVisible ? 'display:flex;' : 'display:none;') + 'flex-direction:column;gap:6px;min-width:0;">' + (stVisible ? buildSpeedtestResultsHtml() : '') + '</div>' +
 					'</div>' +
 
-					'<div style="border-radius:14px;background:var(--surface-recessed);border:1px solid var(--hairline);padding:12px;display:flex;flex-direction:column;gap:10px;">' +
+					'<div class="zora-bb-section">' +
 						'<div style="font-size:var(--fs-sm);font-weight:600;color:var(--ink-primary);">' + esc(L('自定义 CDN 测速源', 'Custom CDN Sources')) + '</div>' +
 						'<div class="zora-list-stack" id="zora-bb-custom-list">' + customRowsHtml + '</div>' +
 						'<div class="zora-form-grid-2">' +
@@ -1899,7 +1916,8 @@ return baseclass.extend({
 						'</div>' +
 					'</div>' +
 
-					'<div class="zora-form-grid-2">' +
+					'<div class="zora-bb-section">' +
+						'<div class="zora-form-grid-2">' +
 						'<label class="zora-field"><span>' + esc(L('DSCP EF 队列验证', 'DSCP EF Queue Probe')) + '</span><div style="padding-top:6px;"><button type="button" class="zora-switch" id="zora-bb-cfg-dscp" role="switch" aria-checked="' + (cfg.dscp_probe_enabled !== false ? 'true' : 'false') + '"></button></div></label>' +
 						'<label class="zora-field"><span>' + esc(L('并发连接数 (1–8)', 'Concurrency (1–8)')) + '</span><input type="number" class="zora-input mono tabular" id="zora-bb-cfg-conc" min="1" max="8" value="' + esc(String(cfg.concurrency != null ? cfg.concurrency : 4)) + '"></label>' +
 						'<label class="zora-field"><span>' + esc(L('TCP 预热丢弃 (ms, 0–4000)', 'Warm-up Discard (ms, 0–4000)')) + '</span><input type="number" class="zora-input mono tabular" id="zora-bb-cfg-warmup" min="0" max="4000" step="100" value="' + esc(String(cfg.warmup_ms != null ? cfg.warmup_ms : 2000)) + '" placeholder="2000"></label>' +
@@ -1909,6 +1927,7 @@ return baseclass.extend({
 						'<label class="zora-field"><span>' + esc(L('参考上行带宽 (Mbps)', 'Reference Uplink (Mbps)')) + '</span><input type="number" class="zora-input mono tabular" id="zora-bb-cfg-reful" min="1" max="100000" value="' + esc(cfg.reference_ul_mbps != null ? String(cfg.reference_ul_mbps) : '') + '" placeholder="100"></label>' +
 						'<label class="zora-field"><span>' + esc(L('定时自动测速', 'Scheduled Auto-Test')) + '</span><div style="padding-top:6px;"><button type="button" class="zora-switch" id="zora-bb-cfg-sched" role="switch" aria-checked="' + (cfg.schedule_enabled ? 'true' : 'false') + '"></button></div></label>' +
 						'<label class="zora-field"><span>' + esc(L('定时执行小时 (0–23)', 'Schedule Hour (0–23)')) + '</span><input type="number" class="zora-input mono tabular" id="zora-bb-cfg-hour" min="0" max="23" value="' + esc(String(cfg.schedule_hour != null ? cfg.schedule_hour : 4)) + '"></label>' +
+						'</div>' +
 					'</div>' +
 
 					'<div class="zora-btn-row">' +
