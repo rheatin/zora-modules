@@ -1936,7 +1936,7 @@ return baseclass.extend({
 					'<div class="zora-ag-editor">' +
 						'<div style="display:flex;gap:6px;align-items:center;min-width:0;">' +
 							'<input type="text" class="zora-input" id="zora-rm-wl-filter" autocomplete="off" style="flex:1 1 auto;min-width:0;" placeholder="' + esc(L('搜索设备名 / IP / MAC，亦可输入 aa:bb:cc:dd:ee:ff 回车添加…', 'Search name / IP / MAC, or type aa:bb:cc:dd:ee:ff and press Enter…')) + '" aria-label="' + esc(L('搜索局域网设备或输入 MAC', 'Search LAN devices or enter MAC')) + '">' +
-							'<button type="button" class="btn-ghost is-sm" id="zora-rm-wl-add" style="flex-shrink:0;">' + esc(L('添加', 'Add')) + '</button>' +
+							'<button type="button" class="btn-ghost" id="zora-rm-wl-add" style="flex-shrink:0;">' + esc(L('添加', 'Add')) + '</button>' +
 						'</div>' +
 						'<div class="zora-ag-pool" id="zora-rm-wl-pool" style="max-height:156px;">' + renderWlPoolHtml(wlPicker) + '</div>' +
 					'</div>' +

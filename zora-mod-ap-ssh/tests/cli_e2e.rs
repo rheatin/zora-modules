@@ -91,7 +91,7 @@ fn binary_serves_private_uds_frames_and_stops_cleanly() {
             ..
         } => {
             assert_eq!(id, "zora.ap.ssh");
-            assert_eq!(version, "0.2.4");
+            assert_eq!(version, "0.2.5");
             assert_eq!(kind.as_str(), "l2");
             assert!(read_actions.contains(&"roaming_status".to_string()));
             assert!(read_actions.contains(&"roaming_probe".to_string()));
