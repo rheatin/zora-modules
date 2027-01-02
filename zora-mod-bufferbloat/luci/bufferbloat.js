@@ -479,6 +479,34 @@ function allSourcesList(presets, config) {
 function sourcesSig(list) {
 	return list.map(function(s) { return s.id + ':' + s.name; }).join('|');
 }
+function presetSigOf(d) {
+	if (!d) return '';
+	var lv = d.live || {};
+	var sources = allSourcesList(d.presets, d.config);
+	var activePreset = String((d.config && d.config.preset_id) || lv.preset_id || lv.source_id || (sources[0] && sources[0].id) || '');
+	return activePreset + '::' + sourcesSig(sources);
+}
+function swapHtmlPreserveScroll(el, nextHtml, opts) {
+	if (!el) return false;
+	var skipSame = !opts || opts.skipSame !== false;
+	var hasChildren = el.childNodes ? el.childNodes.length > 0 : Boolean(el.innerHTML);
+	if (skipSame && el._bbLastHtml === nextHtml && hasChildren) return false;
+	var hasWin = typeof window !== 'undefined' && typeof window.scrollTo === 'function';
+	var prevScrollY = hasWin ? (window.scrollY != null ? window.scrollY : (window.pageYOffset || 0)) : 0;
+	var prevH = el.offsetHeight || 0;
+	var prevMinH = el.style ? el.style.minHeight : '';
+	if (el.style && prevH > 0) el.style.minHeight = prevH + 'px';
+	el.innerHTML = nextHtml;
+	el._bbLastHtml = nextHtml;
+	if (el.style) el.style.minHeight = prevMinH || '';
+	if (hasWin && prevScrollY > 0) {
+		var afterScrollY = window.scrollY != null ? window.scrollY : (window.pageYOffset || 0);
+		if (Math.abs(afterScrollY - prevScrollY) > 1) {
+			try { window.scrollTo(window.scrollX || 0, prevScrollY); } catch (e) {}
+		}
+	}
+	return true;
+}
 function makeCustomSourceId(name, existing) {
 	var used = Object.create(null);
 	asArray(existing).forEach(function(c) { if (c && c.id) used[c.id] = true; });
@@ -1273,10 +1301,21 @@ return baseclass.extend({
 		if (!box || !d || !d.available) return;
 		var lv = d.live || {};
 		var activeMode = resolveTestMode(d, lv);
+		var hasWin = typeof window !== 'undefined' && typeof window.scrollTo === 'function';
+		var prevScrollY = hasWin ? (window.scrollY != null ? window.scrollY : (window.pageYOffset || 0)) : 0;
+
+		var shell = box.querySelector ? box.querySelector('.zora-bb-shell') : null;
+		if (shell && shell.style && lv.running) {
+			// Lock a monotonic height floor while live samples stream so iOS Safari cannot clamp scrollY upward.
+			var prevH = shell.offsetHeight || 0;
+			var floorH = Math.max(prevH, parseFloat(shell.style.minHeight) || 0);
+			if (floorH > 0) shell.style.minHeight = floorH + 'px';
+		}
+
 		updatePill(pill, lv);
 
 		var headSlot = box.querySelector ? box.querySelector('[data-bb-live-head="1"]') : null;
-		if (headSlot) headSlot.innerHTML = buildHeadSummaryHtml(lv);
+		if (headSlot) swapHtmlPreserveScroll(headSlot, buildHeadSummaryHtml(lv));
 
 		var actBtn = box.querySelector ? box.querySelector('[data-bb-run-btn="1"]') : null;
 		if (actBtn) syncActionButton(actBtn, !!lv.running);
@@ -1296,12 +1335,28 @@ return baseclass.extend({
 
 		var rec = (lv && !lv.running && lv.last_result) ? lv.last_result : null;
 		var leftSlot = box.querySelector ? box.querySelector('[data-bb-live-left="1"]') : null;
-		if (leftSlot) leftSlot.innerHTML = buildLiveLeftHtml(lv, rec, activeMode);
+		if (leftSlot) swapHtmlPreserveScroll(leftSlot, buildLiveLeftHtml(lv, rec, activeMode));
 
 		var rightSlot = box.querySelector ? box.querySelector('[data-bb-live-right="1"]') : null;
-		if (rightSlot) {
-			rightSlot.innerHTML = buildLiveRightHtml(lv, rec, host);
+		if (rightSlot && swapHtmlPreserveScroll(rightSlot, buildLiveRightHtml(lv, rec, host))) {
 			bindChartHover(rightSlot, host);
+		}
+
+		if (shell && shell.style) {
+			if (lv.running) {
+				var nowH = shell.offsetHeight || 0;
+				var curFloor = parseFloat(shell.style.minHeight) || 0;
+				if (nowH > curFloor) shell.style.minHeight = nowH + 'px';
+			} else {
+				shell.style.minHeight = '';
+			}
+		}
+
+		if (hasWin && prevScrollY > 0) {
+			var afterScrollY = window.scrollY != null ? window.scrollY : (window.pageYOffset || 0);
+			if (Math.abs(afterScrollY - prevScrollY) > 1) {
+				try { window.scrollTo(window.scrollX || 0, prevScrollY); } catch (e) {}
+			}
 		}
 	},
 
@@ -1421,6 +1476,8 @@ return baseclass.extend({
 				if (body && body.config) d.config = body.config;
 				else if (d.config) d.config.preset_id = nextId;
 				if (body && Array.isArray(body.presets)) d.presets = body.presets;
+				var box = byHostId(host, 'zora-ext-' + WIDGET_ID + '-body');
+				if (box) box._bbPresetSig = presetSigOf(d);
 			}
 			toast(L('已切换测速源', 'Test source updated'), 'ok');
 		}).catch(function(err) {
@@ -1443,6 +1500,10 @@ return baseclass.extend({
 		this._lastHost = host;
 		var self = this, startTs = Date.now();
 		if (typeof zrpc.callModuleRead !== 'function') return Promise.resolve(false);
+		// Skip 30s background Lane C polls while a live test runs; the 600ms live poller owns d.live.
+		if (!btn && host && host.data && host.data.bufferbloat && host.data.bufferbloat.live && host.data.bufferbloat.live.running) {
+			return Promise.resolve(true);
+		}
 		if (host._bbPromise) return host._bbPromise;
 		if (btn) { btn.disabled = true; btn.classList.add('is-spinning'); }
 		if (!host.data) host.data = {};
@@ -1453,7 +1514,12 @@ return baseclass.extend({
 		]).then(function(arr) {
 			var lv = unwrapRes(arr[0]);
 			var cfgRes = unwrapRes(arr[1]);
+			var prev = host.data && host.data.bufferbloat;
 			if (!lv && !cfgRes) {
+				// Keep the last healthy card mounted on transient RPC timeouts under heavy WAN load.
+				if (prev && prev.available && (prev.live || prev.config)) {
+					return false;
+				}
 				host.data.bufferbloat = { available: false };
 				self._stopLivePoll(host);
 				self.renderCard(host);
@@ -1461,12 +1527,19 @@ return baseclass.extend({
 			}
 			host.data.bufferbloat = {
 				available: true,
-				live: lv || {},
-				config: (cfgRes && cfgRes.config) || {},
-				presets: asArray(cfgRes && cfgRes.presets)
+				live: lv || (prev && prev.live) || {},
+				config: (cfgRes && cfgRes.config) || (prev && prev.config) || {},
+				presets: cfgRes ? asArray(cfgRes.presets) : asArray(prev && prev.presets)
 			};
-			self.renderCard(host);
-			if (lv && lv.running) self._startLivePoll(host);
+			var box = byHostId(host, 'zora-ext-' + WIDGET_ID + '-body');
+			var mountedShell = box && box.querySelector ? box.querySelector('.zora-bb-shell') : null;
+			var nextPresetSig = presetSigOf(host.data.bufferbloat);
+			if (mountedShell && box._bbPresetSig === nextPresetSig) {
+				self._patchLive(host);
+			} else {
+				self.renderCard(host);
+			}
+			if (host.data.bufferbloat.live && host.data.bufferbloat.live.running) self._startLivePoll(host);
 			else self._stopLivePoll(host);
 			return true;
 		}, function() {
@@ -1489,16 +1562,17 @@ return baseclass.extend({
 
 		if (!d) {
 			setStatusBadge(pill, 'is-muted', L('连接中…', 'Connecting…'), 'mono tabular');
-			box.innerHTML = '<div class="zora-empty"><div class="spinning">' + esc(L('正在连接测速模块…', 'Connecting to Bufferbloat…')) + '</div></div>';
+			swapHtmlPreserveScroll(box, '<div class="zora-empty"><div class="spinning">' + esc(L('正在连接测速模块…', 'Connecting to Bufferbloat…')) + '</div></div>');
 			return;
 		}
 		if (!d.available) {
 			setStatusBadge(pill, 'is-muted', L('未启用', 'Offline'));
 			if (typeof host.renderInactiveCard === 'function') {
-				box.innerHTML = host.renderInactiveCard(WIDGET_ID, L('缓冲膨胀模块未运行', 'Bufferbloat Module Inactive'), L('请在「设置 → 模块」中启用 zora.bufferbloat', 'Enable zora.bufferbloat in Settings → Modules'));
-				if (typeof host.bindHideButtons === 'function') host.bindHideButtons(box);
+				if (swapHtmlPreserveScroll(box, host.renderInactiveCard(WIDGET_ID, L('缓冲膨胀模块未运行', 'Bufferbloat Module Inactive'), L('请在「设置 → 模块」中启用 zora.bufferbloat', 'Enable zora.bufferbloat in Settings → Modules')))) {
+					if (typeof host.bindHideButtons === 'function') host.bindHideButtons(box);
+				}
 			} else {
-				box.innerHTML = '<div class="zora-empty">' + esc(L('缓冲膨胀模块暂不可用', 'Bufferbloat module unavailable')) + '</div>';
+				swapHtmlPreserveScroll(box, '<div class="zora-empty">' + esc(L('缓冲膨胀模块暂不可用', 'Bufferbloat module unavailable')) + '</div>');
 			}
 			return;
 		}
@@ -1508,12 +1582,14 @@ return baseclass.extend({
 		var activePreset = String((d.config && d.config.preset_id) || lv.preset_id || lv.source_id || (sources[0] && sources[0].id) || '');
 		var activeMode = resolveTestMode(d, lv);
 		var sig = sourcesSig(sources);
+		var pSig = activePreset + '::' + sig;
 
 		// Preserve existing DOM shell & <select> when already mounted with same source list
 		var existingShell = box.querySelector ? box.querySelector('[data-bb-shell="1"]') : null;
 		if (existingShell && box._bbSourcesSig === sig) {
 			var selKeep = box.querySelector('[data-bb-preset="1"]');
 			if (selKeep && activePreset && selKeep.value !== activePreset && !lv.running) selKeep.value = activePreset;
+			box._bbPresetSig = pSig;
 			this._patchLive(host);
 			if (lv.running) this._startLivePoll(host);
 			else this._stopLivePoll(host);
@@ -1527,13 +1603,15 @@ return baseclass.extend({
 			: ('<option value="' + esc(activePreset || 'apple_cn') + '">' + esc(lv.source_name || activePreset || 'Apple CN') + '</option>');
 
 		var rec = (lv && !lv.running && lv.last_result) ? lv.last_result : null;
-		box._bbSourcesSig = sig;
-		box.innerHTML =
+		var headHtml = buildHeadSummaryHtml(lv);
+		var leftHtml = buildLiveLeftHtml(lv, rec, activeMode);
+		var rightHtml = buildLiveRightHtml(lv, rec, host);
+		var shellHtml =
 			'<div class="zora-bb-shell" data-bb-shell="1">' +
 				'<div class="zora-bb-main">' +
 					'<div class="zora-bb-col-left">' +
 						'<div class="zora-bb-top">' +
-							'<div class="zora-bb-head" data-bb-live-head="1">' + buildHeadSummaryHtml(lv) + '</div>' +
+							'<div class="zora-bb-head" data-bb-live-head="1">' + headHtml + '</div>' +
 							'<div class="zora-bb-controls">' +
 								'<div class="seg-control zora-mini-seg" data-bb-mode-seg="1" role="group" aria-label="' + esc(L('测速模式', 'Test mode')) + '">' +
 									'<button type="button" class="seg-btn' + (activeMode === 'standard' ? ' is-active' : '') + '" data-bb-mode="standard" aria-pressed="' + (activeMode === 'standard' ? 'true' : 'false') + '"' + (lv.running ? ' disabled' : '') + '>' + esc(L('标准', 'Std')) + '</button>' +
@@ -1545,11 +1623,27 @@ return baseclass.extend({
 								'</button>' +
 							'</div>' +
 						'</div>' +
-						'<div class="zora-bb-col-stack" data-bb-live-left="1">' + buildLiveLeftHtml(lv, rec, activeMode) + '</div>' +
+						'<div class="zora-bb-col-stack" data-bb-live-left="1">' + leftHtml + '</div>' +
 					'</div>' +
-					'<div class="zora-bb-col-right" data-bb-live-right="1">' + buildLiveRightHtml(lv, rec, host) + '</div>' +
+					'<div class="zora-bb-col-right" data-bb-live-right="1">' + rightHtml + '</div>' +
 				'</div>' +
 			'</div>';
+		box._bbSourcesSig = sig;
+		box._bbPresetSig = pSig;
+		swapHtmlPreserveScroll(box, shellHtml, { skipSame: false });
+
+		if (box.querySelector) {
+			var hSlot = box.querySelector('[data-bb-live-head="1"]');
+			if (hSlot) hSlot._bbLastHtml = headHtml;
+			var lSlot = box.querySelector('[data-bb-live-left="1"]');
+			if (lSlot) lSlot._bbLastHtml = leftHtml;
+			var rSlot = box.querySelector('[data-bb-live-right="1"]');
+			if (rSlot) rSlot._bbLastHtml = rightHtml;
+			var mounted = box.querySelector('.zora-bb-shell');
+			if (mounted && mounted.style && lv.running && mounted.offsetHeight > 0) {
+				mounted.style.minHeight = mounted.offsetHeight + 'px';
+			}
+		}
 
 		updatePill(pill, lv);
 		bindChartHover(box, host);
