@@ -28,6 +28,11 @@ function ensureBbStyles() {
 		'.zora-bb-stepper{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0;}' +
 		'.zora-bb-stepper.is-rrul{grid-template-columns:repeat(2,minmax(0,1fr));}' +
 		'.zora-bb-chart-wrap{position:relative;border-radius:12px;background:var(--surface-recessed);border:1px solid var(--hairline);padding:8px 10px 6px;min-width:0;overflow:visible;}' +
+		'.zora-bb-chart-grid{display:grid;grid-template-columns:40px minmax(0,1fr);gap:4px 6px;align-items:stretch;min-width:0;}' +
+		'.zora-bb-yaxis{display:flex;flex-direction:column;justify-content:space-between;min-width:0;text-align:right;font-size:var(--fs-pill);line-height:1;color:var(--ink-muted);user-select:none;padding:2px 0;}' +
+		'.zora-bb-yaxis-rtt{flex:84 1 0;display:flex;flex-direction:column;justify-content:space-between;min-height:0;padding:2px 0;white-space:nowrap;}' +
+		'.zora-bb-yaxis-rate{flex:46 1 0;display:flex;flex-direction:column;justify-content:space-between;min-height:0;padding:4px 0 2px;white-space:nowrap;}' +
+		'.zora-bb-xaxis{grid-column:2;display:flex;align-items:center;justify-content:space-between;font-size:var(--fs-pill);line-height:1.1;color:var(--ink-muted);user-select:none;min-width:0;}' +
 		'.zora-bb-chart-stage{position:relative;min-width:0;}' +
 		'.zora-bb-chart-svg{display:block;width:100%;height:118px;}' +
 		'.zora-bb-chart-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:0 14px;text-align:center;font-size:var(--fs-xs);color:var(--ink-muted);pointer-events:none;}' +
@@ -40,6 +45,13 @@ function ensureBbStyles() {
 		'.zora-bb-dscp.is-danger .z-status-dot{background:var(--danger);}' +
 		'.zora-bb-dscp.is-accent .z-status-dot{background:var(--accent);}' +
 		'.zora-bb-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0;padding-top:2px;}' +
+		'.zora-bb-hist-list{display:flex;flex-direction:column;gap:8px;min-width:0;}' +
+		'.zora-bb-hist-card{display:flex;flex-direction:column;gap:7px;padding:10px 12px;border-radius:12px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;}' +
+		'.zora-bb-hist-row1{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0;}' +
+		'.zora-bb-hist-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;cursor:pointer;}' +
+		'.zora-bb-hist-row2{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;min-width:0;}' +
+		'.zora-bb-hist-metrics{font-size:var(--fs-xs);color:var(--ink-secondary);line-height:1.45;overflow-wrap:anywhere;min-width:0;flex:1 1 200px;}' +
+		'.zora-bb-hist-row3{display:flex;align-items:center;gap:6px;min-width:0;}' +
 		'@container (max-width:459px){' +
 			'.zora-bb-controls{width:100%;}' +
 			'.zora-bb-controls .zora-cselect-wrap{flex:1 1 130px;min-width:0;max-width:none;}' +
@@ -188,6 +200,158 @@ function dscpLabel(status) {
 	if (s === 'disabled') return L('DSCP 探针已关闭', 'DSCP Disabled');
 	return L('DSCP 不可用', 'DSCP Unavailable');
 }
+var PRESET_EN_META = {
+	apple_cn: {
+		name: 'Apple CDN + HiCloud 204 (Direct 1G)',
+		desc: 'Direct Apple CDN downlink saturating Gigabit WAN + low-latency HiCloud 204 probe; no default upload URL (upload skipped unless configured in Settings).',
+		warn: ''
+	},
+	cn_dual: {
+		name: 'Apple CDN DL + Cloudflare UL',
+		desc: 'Direct Apple CDN downlink + Cloudflare upload + HiCloud 204 probe for out-of-the-box DL/UL/RRUL testing.',
+		warn: 'Note: Upload targets Cloudflare (__up). If proxy routing is active, upload traffic may traverse the proxy instead of direct WAN; override upload URL in Settings if needed.'
+	},
+	aliyun_cn: {
+		name: 'Aliyun Mirror + HiCloud 204',
+		desc: 'Aliyun mirror fallback download source (~300+ Mbps single-stream); configure custom upload URL if needed.',
+		warn: ''
+	},
+	ustc_cn: {
+		name: 'USTC Mirror + Apple Captive',
+		desc: 'USTC open-source mirror download + Apple Captive probe; custom upload URL required for uplink.',
+		warn: ''
+	},
+	tuna_cn: {
+		name: 'TUNA Mirror + Apple Captive',
+		desc: 'Tsinghua TUNA mirror download + Apple Captive probe; custom upload URL required for uplink.',
+		warn: ''
+	},
+	cloudflare: {
+		name: 'Cloudflare Speedtest (DL + UL)',
+		desc: 'Bidirectional download and upload benchmark via Cloudflare global edge.',
+		warn: 'Warning: Direct Cloudflare traffic from Mainland CN may under-saturate or hit proxy routing, and high concurrency on __up may trigger 403/rate limits.'
+	}
+};
+function localizeSourceName(sourceId, rawName) {
+	if (isEn() && sourceId && PRESET_EN_META[sourceId]) return PRESET_EN_META[sourceId].name;
+	return String(rawName || sourceId || '—');
+}
+function localizePhaseReason(reason, isUpload, isBidir) {
+	var raw = String(reason || '').trim();
+	if (!raw) {
+		if (isBidir) return L('已跳过（需上下行源）', 'Upload URL required for RRUL bidirectional load');
+		return isUpload ? L('已跳过（未配上传源）', 'No upload URL configured (add in Settings)') : L('已跳过', 'Skipped');
+	}
+	if (!isEn()) {
+		if (raw === 'no_download_url') return '未配置下载源';
+		if (raw === 'no_upload_url') return '未配置上传源（可在设置中添加自定义上传 URL）';
+		return raw;
+	}
+	if (raw.indexOf('未配置上传') >= 0 && (raw.indexOf('RRUL') >= 0 || raw.indexOf('双向') >= 0 || isBidir)) {
+		return 'Upload URL required for RRUL bidirectional load';
+	}
+	if (raw.indexOf('未配置下载') >= 0 && (raw.indexOf('RRUL') >= 0 || raw.indexOf('双向') >= 0 || isBidir)) {
+		return 'Download URL required for RRUL bidirectional load';
+	}
+	if (raw.indexOf('未配置上传') >= 0 || raw === 'no_upload_url') {
+		return 'No upload URL configured (add in Settings)';
+	}
+	if (raw.indexOf('未配置下载') >= 0 || raw === 'no_download_url') {
+		return 'No download URL configured';
+	}
+	return raw;
+}
+function localizeQosDetail(qos) {
+	var kind = String((qos && qos.kind) || '').toLowerCase();
+	var raw = String((qos && qos.detail) || '').trim();
+	if (!isEn()) return raw || '未检测到 diffserv QoS 队列';
+	if (kind === 'qosmate') return 'QoSmate (HFSC+CAKE · EF → 1:11)';
+	if (kind === 'sqm_cake_diffserv') return 'SQM CAKE (diffserv)';
+	if (kind === 'cake_besteffort' || raw.indexOf('besteffort') >= 0) return 'CAKE (besteffort · no diffserv)';
+	if (!raw || raw.indexOf('未检测') >= 0) return 'no active diffserv QoS qdisc';
+	return raw;
+}
+function cmpDeltaOp(a, b) {
+	return Math.abs(a - b) < 0.05 ? '≈' : (a < b ? '<' : '>');
+}
+function formatDscpSummary(dscp) {
+	if (!dscp || !dscp.status) {
+		return L('DSCP 队列验证将在测速时自动探测 WAN QoS 优先级', 'DSCP queue verification runs automatically during benchmarks');
+	}
+	var st = String(dscp.status).toLowerCase();
+	var qos = dscp.qos_consumer || {};
+	var wan = String(qos.wan_iface || '');
+	var detail = localizeQosDetail(qos);
+	var efD = Number(dscp.ef_delta_ms || 0);
+	var cs0D = Number(dscp.cs0_delta_ms || 0);
+	var hasCs1 = dscp.cs1_delta_ms != null && isFinite(Number(dscp.cs1_delta_ms));
+	var cs1D = hasCs1 ? Number(dscp.cs1_delta_ms) : 0;
+	if (!isEn()) {
+		return dscp.summary ? String(dscp.summary) : dscpLabel(st);
+	}
+	if (st === 'disabled') return 'DSCP EF priority queue probe is disabled';
+	if (st === 'unavailable') {
+		return wan
+			? ('Could not attach nft DSCP EF probe on ' + wan + ' (nftables permission required)')
+			: 'No WAN default route detected or missing nft permission for DSCP EF verification';
+	}
+	if (st === 'bypassed_wan') {
+		return 'EF probe bypassed ' + (wan || 'WAN') + ' (0 nft hits — traffic may traverse a proxy)';
+	}
+	if (st === 'tagged_no_qos') {
+		var efP = Number(dscp.nft_tagged_packets || 0);
+		var cs1P = Number(dscp.cs1_nft_tagged_packets || 0);
+		if (cs1P > 0) return 'Tagged (EF ' + efP + ' / CS1 ' + cs1P + ' pkts) with no active diffserv qdisc (' + detail + ')';
+		return 'Tagged EF (' + efP + ' pkts) with no active diffserv qdisc (' + detail + ')';
+	}
+	if (st === 'verified') {
+		if (hasCs1) {
+			var target3 = qos.kind === 'qosmate' ? 'QoSmate 1:11/1:13/1:15' : detail;
+			return 'DSCP 3-Track Verified · EF ' + fmtSignedMs(efD) + ' ' + cmpDeltaOp(efD, cs0D) +
+				' CS0 ' + fmtSignedMs(cs0D) + ' ' + cmpDeltaOp(cs0D, cs1D) +
+				' CS1 ' + fmtSignedMs(cs1D) + ' · Hit ' + target3;
+		}
+		var target2 = qos.kind === 'qosmate' ? 'QoSmate 1:11' : detail;
+		return 'DSCP EF hit ' + target2 + ' priority queue (EF ' + fmtSignedMs(efD) + ' vs CS0 ' + fmtSignedMs(cs0D) + ')';
+	}
+	return dscp.summary ? String(dscp.summary) : dscpLabel(st);
+}
+function localizeScenarioReason(reason) {
+	var raw = String(reason || '').trim();
+	if (!raw) return L('完成测速后生成场景评估', 'Available after benchmark completes');
+	if (!isEn()) return raw;
+	if (raw.indexOf('未完成有效压测') >= 0) return 'No completed load phase';
+	return raw
+		.replace(/（未测上行）/g, ' (UL skipped)')
+		.replace(/抖动\s*/g, 'Jitter ')
+		.replace(/丢包\s*/g, 'Loss ')
+		.replace(/空闲\s*/g, 'Idle ')
+		.replace(/上行\s*/g, 'UL ')
+		.replace(/下行稳态\s*/g, 'DL steady ');
+}
+function localizeFooterNote(msg, rec) {
+	var raw = String(msg || '').trim();
+	if (!raw || !isEn()) return raw;
+	if (!/[\u4e00-\u9fff]/.test(raw)) return raw;
+	var dl = rec && rec.download;
+	var ul = rec && rec.upload;
+	var bi = rec && rec.bidirectional;
+	if (raw.indexOf('下载与上传阶段均未完成') >= 0) return 'Both download and upload load phases failed — check connectivity or switch test source.';
+	if (raw.indexOf('低于目标带宽 75%') >= 0 || raw.indexOf('未达目标参考带宽') >= 0) return 'Peak throughput was under 75% of reference bandwidth — WAN queue may not be fully saturated.';
+	if (raw.indexOf('上行负载延迟偏高') >= 0 && ul) return 'High upload bufferbloat (' + fmtSignedMs(ul.delta_ms) + '): reduce QoSmate / SQM CAKE uplink shaper by 5–10% and enable diffserv4 + nat.';
+	if (raw.indexOf('下行负载延迟偏高') >= 0 && dl) return 'High download bufferbloat (' + fmtSignedMs(dl.delta_ms) + '): reduce QoSmate / SQM CAKE downlink shaper by 5–10% and confirm ingress mode.';
+	if (raw.indexOf('RRUL 双向并发满载延迟偏高') >= 0 && bi) return 'High RRUL bidirectional bloat (' + fmtSignedMs(bi.delta_ms) + '): check CAKE ack-filter or reduce uplink shaper by 5%.';
+	if (raw.indexOf('双向队列控制良好') >= 0) return 'Bidirectional queue control is healthy (Δ ≤ 15 ms) — no QoSmate / SQM reduction needed.';
+	if (raw.indexOf('下行队列控制良好') >= 0) return 'Download queue control is healthy (Δ ≤ 15 ms); switch to Apple CDN DL + Cloudflare UL or add an upload URL in Settings to test uplink bloat.';
+	if (raw.indexOf('上行阶段未完成压测') >= 0 || raw.indexOf('上传阶段未完成') >= 0) return 'Upload phase skipped — switch to Apple CDN DL + Cloudflare UL or add an upload URL in Settings to measure uplink bufferbloat.';
+	if (raw.indexOf('DSCP EF 探针未经过 WAN') >= 0) return 'DSCP EF probe bypassed WAN egress (likely via proxy) — switch to a direct source to test real WAN queues.';
+	if (raw.indexOf('未检测到活跃 diffserv 队列') >= 0) return 'DSCP probe packets were tagged, but no active diffserv qdisc was detected on WAN — enable QoSmate or SQM CAKE (diffserv4).';
+	if (raw.indexOf('DSCP 三轨隔离生效') >= 0) return 'DSCP 3-track isolation verified: EF & CS0 outperformed CS1 Bulk under load.';
+	if (raw.indexOf('DSCP EF 优先队列生效') >= 0) return 'DSCP EF priority queue verified: realtime traffic stayed isolated under load.';
+	if (raw.indexOf('Cloudflare (__up)') >= 0) return PRESET_EN_META.cn_dual.warn;
+	if (raw.indexOf('国内直连 Cloudflare') >= 0) return PRESET_EN_META.cloudflare.warn;
+	return raw;
+}
 function scenarioLevelInfo(item) {
 	var lv = String((item && item.level) || '').toLowerCase();
 	if (lv === 'ok') return { tone: 'is-ok', color: 'var(--ok)', short: L('优', 'Great') };
@@ -200,7 +364,14 @@ function allSourcesList(presets, config) {
 	asArray(presets).forEach(function(p) {
 		if (!p || !p.id || seen[p.id]) return;
 		seen[p.id] = true;
-		out.push({ id: String(p.id), name: String(p.name || p.id), builtin: true, description: p.description || p.note || '', proxy_warning: p.proxy_warning || '' });
+		var enMeta = isEn() ? PRESET_EN_META[String(p.id)] : null;
+		out.push({
+			id: String(p.id),
+			name: enMeta ? enMeta.name : String(p.name || p.id),
+			builtin: true,
+			description: enMeta ? enMeta.desc : (p.description || p.note || ''),
+			proxy_warning: enMeta ? enMeta.warn : (p.proxy_warning || '')
+		});
 	});
 	asArray(config && config.custom_sources).forEach(function(c) {
 		if (!c || !c.id || seen[c.id]) return;
@@ -273,7 +444,7 @@ function buildHeadSummaryHtml(lv) {
 		titleHtml = '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
 			'<span style="font-size:var(--fs-title);font-weight:600;color:var(--ink-primary);">' + esc(phaseLabel(lv.phase)) + '</span>' +
 			(normalizeTestMode(lv.test_mode) === 'rrul' ? '<span class="z-tag is-mono">RRUL</span>' : '') +
-			(lv.source_name ? '<span class="z-tag">' + esc(lv.source_name) + '</span>' : '') +
+			((lv.source_name || lv.source_id) ? '<span class="z-tag">' + esc(localizeSourceName(lv.source_id, lv.source_name)) + '</span>' : '') +
 		'</div>';
 		subHtml = '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);margin-top:2px;">' +
 			esc(secBit + rttBit + efBit + cs1Bit + mbpsBit) +
@@ -289,7 +460,7 @@ function buildHeadSummaryHtml(lv) {
 		titleHtml = '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
 			'<span style="font-size:var(--fs-title);font-weight:600;color:var(--ink-primary);">' + esc(gradeDesc(grade)) + '</span>' +
 			(normalizeTestMode(rec.test_mode) === 'rrul' ? '<span class="z-tag is-mono">RRUL</span>' : '') +
-			(rec.source_name ? '<span class="z-tag">' + esc(rec.source_name) + '</span>' : '') +
+			((rec.source_name || rec.source_id) ? '<span class="z-tag">' + esc(localizeSourceName(rec.source_id, rec.source_name)) + '</span>' : '') +
 		'</div>';
 		subHtml = '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);margin-top:2px;">' +
 			esc(parts.join(' · ')) +
@@ -369,7 +540,7 @@ function buildStepperHtml(lv, rec, activeMode) {
 			main = '<div class="mono tabular" style="font-size:var(--fs-title);font-weight:600;color:var(--accent);white-space:nowrap;">' + esc(liveRate) + '</div>';
 			sub = '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);">' + esc('RTT ' + liveRtt + (lv.current_ef_rtt_ms != null ? (' · EF ' + fmtNum(lv.current_ef_rtt_ms, 1) + ' ms') : '') + (lv.current_cs1_rtt_ms != null ? (' · CS1 ' + fmtNum(lv.current_cs1_rtt_ms, 1) + ' ms') : '')) + '</div>';
 		} else if (skipped) {
-			var skipMsg = (pm && pm.reason) ? String(pm.reason) : (isUpload ? L('已跳过（未配上传源）', 'Skipped (no upload URL)') : L('已跳过', 'Skipped'));
+			var skipMsg = localizePhaseReason(pm && pm.reason, isUpload, false);
 			main = '<div style="font-size:var(--fs-sm);font-weight:500;color:var(--ink-muted);">' + esc(skipMsg) + '</div>';
 			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc(L('可在设置中配置上传 URL', 'Configure upload URL in Settings')) + '</div>';
 		} else if (status === 'ok' && pm) {
@@ -382,8 +553,9 @@ function buildStepperHtml(lv, rec, activeMode) {
 				? ('<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc('p50 ' + fmtNum(lat.p50_ms, 1) + ' · p95 ' + fmtNum(lat.p95_ms, 1) + ' · p99 ' + fmtNum(lat.p99_ms, 1) + ' ms') + '</div>')
 				: '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);">—</div>';
 		} else if (status === 'error' || status === 'unsatisfied') {
+			var errReason = localizePhaseReason(pm && pm.reason, isUpload, false);
 			main = '<div style="font-size:var(--fs-sm);font-weight:500;color:var(--danger);">' + esc(status === 'error' ? L('阶段失败', 'Phase Error') : L('未满载', 'Unsaturated')) + '</div>';
-			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(pm.reason || '') + '">' + esc(pm.reason || '—') + '</div>';
+			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(errReason) + '">' + esc(errReason || '—') + '</div>';
 		} else {
 			main = '<div class="mono tabular" style="font-size:var(--fs-title);font-weight:600;color:var(--ink-muted);">—</div>';
 			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc(running ? L('排队中', 'Queued') : L('等待测速', 'Waiting')) + '</div>';
@@ -413,7 +585,7 @@ function buildStepperHtml(lv, rec, activeMode) {
 			main = '<div class="mono tabular" style="font-size:var(--fs-title);font-weight:600;color:var(--accent);white-space:nowrap;">' + esc(rateTxt) + '</div>';
 			sub = '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);">' + esc('RTT ' + liveRtt + (lv.current_ef_rtt_ms != null ? (' · EF ' + fmtNum(lv.current_ef_rtt_ms, 1)) : '') + (lv.current_cs1_rtt_ms != null ? (' · CS1 ' + fmtNum(lv.current_cs1_rtt_ms, 1)) : '') + ' ms') + '</div>';
 		} else if (status === 'skipped') {
-			var skipMsg = (pm && pm.reason) ? String(pm.reason) : L('已跳过（需上下行源）', 'Skipped (needs DL+UL)');
+			var skipMsg = localizePhaseReason(pm && pm.reason, false, true);
 			main = '<div style="font-size:var(--fs-sm);font-weight:500;color:var(--ink-muted);">' + esc(skipMsg) + '</div>';
 			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc(L('需要同时配置下载与上传 URL', 'Requires both download & upload URLs')) + '</div>';
 		} else if (status === 'ok' && pm) {
@@ -426,8 +598,9 @@ function buildStepperHtml(lv, rec, activeMode) {
 				? ('<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc('p50 ' + fmtNum(lat.p50_ms, 1) + ' · p95 ' + fmtNum(lat.p95_ms, 1) + ' · p99 ' + fmtNum(lat.p99_ms, 1) + ' ms') + '</div>')
 				: '<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);">—</div>';
 		} else if (status === 'error' || status === 'unsatisfied') {
+			var errReason = localizePhaseReason(pm && pm.reason, false, true);
 			main = '<div style="font-size:var(--fs-sm);font-weight:500;color:var(--danger);">' + esc(status === 'error' ? L('阶段失败', 'Phase Error') : L('未满载', 'Unsaturated')) + '</div>';
-			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(pm.reason || '') + '">' + esc(pm.reason || '—') + '</div>';
+			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(errReason) + '">' + esc(errReason || '—') + '</div>';
 		} else {
 			main = '<div class="mono tabular" style="font-size:var(--fs-title);font-weight:600;color:var(--ink-muted);">—</div>';
 			sub = '<div style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc(running ? L('排队中', 'Queued') : L('RRUL 双向并发压测', 'RRUL simultaneous load')) + '</div>';
@@ -563,9 +736,20 @@ function buildWaveformHtml(samples, idleP50, host) {
 		'</div>')
 		: '';
 
+	var rttMid = (rttTop + rttBot) / 2;
+	var midRtt = Math.round(maxRtt / 2);
+	var totalS = Math.max(1, Math.round(maxT / 1000));
+	var midS = Math.round(totalS / 2);
+
+	var gridSvg =
+		'<line x1="' + x0 + '" y1="' + rttTop + '" x2="' + x1 + '" y2="' + rttTop + '" stroke="var(--hairline)" stroke-width="1" stroke-dasharray="2 3"/>' +
+		'<line x1="' + x0 + '" y1="' + rttMid + '" x2="' + x1 + '" y2="' + rttMid + '" stroke="var(--hairline)" stroke-width="1" stroke-dasharray="2 3"/>' +
+		'<line x1="' + x0 + '" y1="' + rttBot + '" x2="' + x1 + '" y2="' + rttBot + '" stroke="var(--hairline)" stroke-width="1"/>' +
+		'<line x1="' + x0 + '" y1="' + rateBot + '" x2="' + x1 + '" y2="' + rateBot + '" stroke="var(--hairline)" stroke-width="1" opacity="0.6"/>';
+
 	var svgHtml = '<svg class="zora-bb-chart-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" width="100%" data-bb-chart-svg="1" style="overflow:visible;" role="img" aria-label="' + esc(L('延迟与吞吐三轨波形图', 'Three-track latency and throughput waveform')) + '">' +
 		bgBands +
-		'<line x1="' + x0 + '" y1="86" x2="' + x1 + '" y2="86" stroke="var(--hairline)" stroke-width="1"/>' +
+		gridSvg +
 		baseLineSvg +
 		barsSvg +
 		(cs1Pts.length > 1 ? '<polyline data-bb-line-cs1="1" fill="none" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="4 2" stroke-linecap="round" stroke-linejoin="round" points="' + cs1Pts.join(' ') + '"/>' : '') +
@@ -576,6 +760,24 @@ function buildWaveformHtml(samples, idleP50, host) {
 		'<circle data-bb-dot-cs0="1" cx="0" cy="0" r="3" fill="var(--accent)" stroke="var(--surface-pure)" stroke-width="1.2" style="display:none;"/>' +
 		'<circle data-bb-dot-ef="1" cx="0" cy="0" r="3" fill="var(--ok)" stroke="var(--surface-pure)" stroke-width="1.2" style="display:none;"/>' +
 	'</svg>';
+
+	var yAxisHtml = '<div class="zora-bb-yaxis mono tabular" aria-hidden="true">' +
+		'<div class="zora-bb-yaxis-rtt">' +
+			'<span>' + esc(String(maxRtt)) + '</span>' +
+			'<span>' + esc(String(midRtt)) + '</span>' +
+			'<span>0 ms</span>' +
+		'</div>' +
+		'<div class="zora-bb-yaxis-rate">' +
+			'<span>' + esc(String(maxMbps) + 'M') + '</span>' +
+			'<span>0</span>' +
+		'</div>' +
+	'</div>';
+
+	var xAxisHtml = '<div class="zora-bb-xaxis mono tabular" aria-hidden="true">' +
+		(list.length
+			? ('<span>0s</span><span>' + esc(midS + 's') + '</span><span>' + esc(totalS + 's') + '</span>')
+			: '<span>0s</span><span>—</span><span>—</span>') +
+	'</div>';
 
 	var legendHtml = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;font-size:var(--fs-xs);color:var(--ink-muted);">' +
 		'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
@@ -589,9 +791,13 @@ function buildWaveformHtml(samples, idleP50, host) {
 
 	return '<div class="zora-bb-chart-wrap" data-bb-chart-wrap="1">' +
 		legendHtml +
-		'<div class="zora-bb-chart-stage">' +
-			svgHtml +
-			emptyOverlayHtml +
+		'<div class="zora-bb-chart-grid">' +
+			yAxisHtml +
+			'<div class="zora-bb-chart-stage">' +
+				svgHtml +
+				emptyOverlayHtml +
+			'</div>' +
+			xAxisHtml +
 		'</div>' +
 		'<div data-bb-tooltip="1" hidden style="position:absolute;top:28px;left:8px;pointer-events:none;background:var(--surface-pure);border:1px solid var(--hairline-strong);border-radius:10px;padding:5px 8px;font-size:var(--fs-xs);color:var(--ink-primary);box-shadow:var(--well-shadow);white-space:nowrap;z-index:5;"></div>' +
 	'</div>';
@@ -604,7 +810,7 @@ function buildScenariosHtml(lv, rec) {
 	var cells = SCENARIO_DEFS.map(function(def) {
 		var item = sc && sc[def.key] ? sc[def.key] : null;
 		var info = scenarioLevelInfo(item);
-		var reason = (item && item.reason) ? String(item.reason) : L('完成测速后生成场景评估', 'Available after benchmark completes');
+		var reason = localizeScenarioReason(item && item.reason);
 		var title = L(def.zh, def.en);
 		return '<div title="' + esc(reason) + '" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;border-radius:12px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;">' +
 			'<span class="z-status ' + info.tone + '" style="border:none;background:transparent;padding:0;height:auto;min-width:0;"><span class="z-status-dot" aria-hidden="true"></span><span style="font-size:var(--fs-xs);font-weight:500;color:var(--ink-primary);">' + esc(title) + '</span></span>' +
@@ -617,7 +823,7 @@ function buildScenariosHtml(lv, rec) {
 function buildDscpProofHtml(lv, rec) {
 	var dscp = (lv && lv.dscp) || (rec && rec.dscp) || null;
 	var tone = dscp ? dscpTone(dscp.status) : 'is-muted';
-	var summary = (dscp && dscp.summary) ? String(dscp.summary) : L('DSCP 队列验证将在测速时自动探测 WAN QoS 优先级', 'DSCP queue verification runs automatically during benchmarks');
+	var summary = formatDscpSummary(dscp);
 	var metricsHtml = '';
 	if (dscp) {
 		var hasCs1Delta = dscp.cs1_delta_ms != null && isFinite(Number(dscp.cs1_delta_ms));
@@ -658,7 +864,7 @@ function buildFooterHtml(lv, rec) {
 	if (lv && !lv.running && rec) {
 		var warns = asArray(rec.warnings).filter(Boolean);
 		var advice = asArray(rec.advice).filter(Boolean);
-		noteMsg = advice[0] || warns[0] || '';
+		noteMsg = localizeFooterNote(advice[0] || warns[0] || '', rec);
 		isWarn = !advice.length && !!warns.length;
 	}
 	var noteHtml = noteMsg
@@ -1563,23 +1769,25 @@ return baseclass.extend({
 				var rowModeBadge = normalizeTestMode(r.test_mode) === 'rrul'
 					? '<span class="z-tag is-mono">RRUL</span>'
 					: '<span class="z-tag is-mono">' + esc(L('标准', 'Std')) + '</span>';
-				return '<div class="zora-compact-row" data-bb-hist-id="' + esc(r.id) + '" style="flex-direction:column;align-items:stretch;gap:6px;">' +
-					'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
-						'<label style="display:inline-flex;align-items:center;gap:8px;min-width:0;cursor:pointer;flex-wrap:wrap;">' +
-							'<input type="checkbox" data-bb-cmp-chk="' + esc(r.id) + '"' + (checked ? ' checked' : '') + ' aria-label="' + esc(L('选择用于对比', 'Select for comparison')) + '">' +
+				return '<div class="zora-bb-hist-card" data-bb-hist-id="' + esc(r.id) + '">' +
+					'<div class="zora-bb-hist-row1">' +
+						'<label class="zora-bb-hist-head">' +
+							'<input type="checkbox" data-bb-cmp-chk="' + esc(r.id) + '"' + (checked ? ' checked' : '') + ' aria-label="' + esc(L('选择用于对比', 'Select for comparison')) + '" style="flex-shrink:0;">' +
 							statusPillHtml('is-' + gradeTone(r.grade), r.grade || '—', 'is-xs') +
 							rowModeBadge +
-							'<span class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-primary);font-weight:500;">' + esc(fmtTs(r.ts)) + '</span>' +
-							'<span class="z-tag">' + esc(r.source_name || r.source_id || '—') + '</span>' +
-							(r.dscp && r.dscp.status ? ('<span class="z-tag is-mono">' + esc(dscpLabel(r.dscp.status)) + '</span>') : '') +
+							'<span class="z-tag">' + esc(localizeSourceName(r.source_id, r.source_name)) + '</span>' +
 							(r.triggered_by === 'schedule' ? ('<span class="z-tag">' + esc(L('定时', 'Scheduled')) + '</span>') : '') +
+							'<span class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-muted);">' + esc(fmtTs(r.ts)) + '</span>' +
 						'</label>' +
-						'<button type="button" class="btn-ghost is-xs is-danger-txt" data-bb-hist-del="' + esc(r.id) + '" title="' + esc(L('删除记录', 'Delete run')) + '"><span style="display:inline-flex;align-items:center;gap:4px;">' + SVG_TRASH + '<span>' + esc(L('删除', 'Delete')) + '</span></span></button>' +
+						'<button type="button" class="btn-ghost is-xs is-danger-txt" data-bb-hist-del="' + esc(r.id) + '" title="' + esc(L('删除记录', 'Delete run')) + '" style="flex-shrink:0;"><span style="display:inline-flex;align-items:center;gap:4px;">' + SVG_TRASH + '<span>' + esc(L('删除', 'Delete')) + '</span></span></button>' +
 					'</div>' +
-					'<div class="mono tabular" style="font-size:var(--fs-xs);color:var(--ink-secondary);">' + esc(metaTxt) + '</div>' +
-					'<div style="display:flex;align-items:center;gap:6px;">' +
-						'<input type="text" class="zora-input" data-bb-note-input="' + esc(r.id) + '" value="' + esc(r.note || '') + '" placeholder="' + esc(L('备注（例如：CAKE 90% / 关闭 SQM）', 'Note (e.g. CAKE 90% / SQM off)')) + '" style="flex:1;height:var(--ctrl-h-sm);font-size:var(--fs-xs);">' +
-						'<button type="button" class="btn-ghost is-xs" data-bb-note-save="' + esc(r.id) + '">' + esc(L('保存备注', 'Save Note')) + '</button>' +
+					'<div class="zora-bb-hist-row2">' +
+						'<div class="zora-bb-hist-metrics mono tabular">' + esc(metaTxt) + '</div>' +
+						(r.dscp && r.dscp.status ? ('<span class="z-tag is-mono" style="flex-shrink:0;">' + esc(dscpLabel(r.dscp.status)) + '</span>') : '') +
+					'</div>' +
+					'<div class="zora-bb-hist-row3">' +
+						'<input type="text" class="zora-input" data-bb-note-input="' + esc(r.id) + '" value="' + esc(r.note || '') + '" placeholder="' + esc(L('备注（例如：QoSmate 90M / 关闭 SQM）', 'Note (e.g. QoSmate 90M / SQM off)...')) + '" style="flex:1 1 auto;min-width:0;height:var(--ctrl-h-sm);font-size:var(--fs-xs);">' +
+						'<button type="button" class="btn-ghost is-sm" data-bb-note-save="' + esc(r.id) + '" style="flex-shrink:0;">' + esc(L('保存备注', 'Save Note')) + '</button>' +
 					'</div>' +
 				'</div>';
 			}).join('')
@@ -1595,7 +1803,7 @@ return baseclass.extend({
 					'</div>' +
 				'</div>' +
 				'<div id="zora-bb-compare-box">' + cmpHtml + '</div>' +
-				'<div class="zora-list-stack" id="zora-bb-hist-list">' + rowsHtml + '</div>' +
+				'<div class="zora-bb-hist-list" id="zora-bb-hist-list">' + rowsHtml + '</div>' +
 			'</div>';
 
 		var q = function(id) { return (panel.querySelector && panel.querySelector('[id="' + id + '"]')) || gEl(id); };

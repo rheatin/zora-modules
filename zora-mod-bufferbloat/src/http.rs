@@ -202,8 +202,8 @@ impl HttpTransport {
         let conn = ClientConnection::new(shared_tls_config(), server_name)
             .map_err(|e| format!("TLS init failed: {e}"))?;
         let mut tls = StreamOwned::new(conn, tcp);
-        // Complete TLS handshake up front so probe RTT doesn't include handshake cost.
-        while tls.conn.is_handshaking() {
+        // Complete TLS handshake up front (and flush client Finished) so probe RTT doesn't include handshake cost.
+        while tls.conn.is_handshaking() || tls.conn.wants_write() {
             tls.conn
                 .complete_io(&mut tls.sock)
                 .map_err(|e| format!("TLS handshake failed: {e}"))?;
@@ -269,14 +269,36 @@ pub struct ResponseHead {
     pub location: Option<String>,
 }
 
-fn read_response_head<R: BufRead>(reader: &mut R) -> Result<ResponseHead, String> {
-    let mut status_line = String::new();
-    let n = reader
-        .read_line(&mut status_line)
-        .map_err(|e| format!("read HTTP status failed: {e}"))?;
-    if n == 0 {
-        return Err("EOF reading HTTP status".to_string());
+fn is_reconnectable_io_error(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::NotConnected
+    )
+}
+
+enum ProbeError {
+    /// Server closed an idle/keep-alive connection (EOF / UnexpectedEof / ConnectionReset / BrokenPipe).
+    ConnectionClosed(String),
+    /// Non-reconnectable failure (timeout, HTTP 5xx, malformed headers).
+    Other(String),
+}
+
+impl ProbeError {
+    fn into_message(self) -> String {
+        match self {
+            Self::ConnectionClosed(s) | Self::Other(s) => s,
+        }
     }
+}
+
+fn parse_response_head_after_status<R: BufRead>(
+    reader: &mut R,
+    status_line: &str,
+) -> Result<ResponseHead, String> {
     let mut parts = status_line.split_whitespace();
     let _ver = parts
         .next()
@@ -327,6 +349,35 @@ fn read_response_head<R: BufRead>(reader: &mut R) -> Result<ResponseHead, String
         close,
         location,
     })
+}
+
+fn read_response_head<R: BufRead>(reader: &mut R) -> Result<ResponseHead, String> {
+    let mut status_line = String::new();
+    let n = reader
+        .read_line(&mut status_line)
+        .map_err(|e| format!("read HTTP status failed: {e}"))?;
+    if n == 0 {
+        return Err("EOF reading HTTP status".to_string());
+    }
+    parse_response_head_after_status(reader, &status_line)
+}
+
+fn read_response_head_probe<R: BufRead>(reader: &mut R) -> Result<ResponseHead, ProbeError> {
+    let mut status_line = String::new();
+    let n = reader.read_line(&mut status_line).map_err(|e| {
+        let msg = format!("read HTTP status failed: {e}");
+        if is_reconnectable_io_error(e.kind()) {
+            ProbeError::ConnectionClosed(msg)
+        } else {
+            ProbeError::Other(msg)
+        }
+    })?;
+    if n == 0 {
+        return Err(ProbeError::ConnectionClosed(
+            "EOF reading HTTP status".to_string(),
+        ));
+    }
+    parse_response_head_after_status(reader, &status_line).map_err(ProbeError::Other)
 }
 
 fn drain_small_body<R: BufRead>(reader: &mut R, head: &ResponseHead) -> Result<(), String> {
@@ -395,6 +446,8 @@ pub struct ProbeClient {
     conn: Option<BufReader<HttpTransport>>,
     local_addr: Option<SocketAddr>,
     peer_addr: Option<SocketAddr>,
+    #[cfg(test)]
+    connect_delay_for_test: Duration,
 }
 
 impl ProbeClient {
@@ -404,6 +457,8 @@ impl ProbeClient {
             conn: None,
             local_addr: None,
             peer_addr: None,
+            #[cfg(test)]
+            connect_delay_for_test: Duration::ZERO,
         }
     }
 
@@ -420,6 +475,10 @@ impl ProbeClient {
         if self.conn.is_some() {
             return Ok(());
         }
+        #[cfg(test)]
+        if !self.connect_delay_for_test.is_zero() {
+            std::thread::sleep(self.connect_delay_for_test);
+        }
         let t = HttpTransport::connect(&self.url, timeout, timeout)?;
         self.local_addr = t.local_addr();
         self.peer_addr = t.peer_addr();
@@ -433,57 +492,74 @@ impl ProbeClient {
         self.peer_addr = None;
     }
 
+    /// Send one HTTP/1.1 probe on an already-established transport, timing strictly
+    /// around request write + response header read (never TCP/TLS handshake setup).
+    fn send_and_read_probe(&mut self, timeout: Duration) -> Result<f64, ProbeError> {
+        let req = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+            self.url.path,
+            self.url.host_header()
+        );
+        let Some(reader) = self.conn.as_mut() else {
+            return Err(ProbeError::ConnectionClosed(
+                "probe transport not connected".to_string(),
+            ));
+        };
+        reader.get_ref().set_io_timeout(timeout);
+        let t0 = Instant::now();
+        let write_res = reader
+            .get_mut()
+            .write_all(req.as_bytes())
+            .and_then(|_| reader.get_mut().flush());
+        if let Err(e) = write_res {
+            let msg = format!("probe write failed: {e}");
+            return Err(if is_reconnectable_io_error(e.kind()) {
+                ProbeError::ConnectionClosed(msg)
+            } else {
+                ProbeError::Other(msg)
+            });
+        }
+        let head = read_response_head_probe(reader)?;
+        let rtt_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let drain_ok = drain_small_body(reader, &head).is_ok();
+        if head.close || !drain_ok || head.status >= 500 {
+            self.reset_conn();
+        }
+        if head.status >= 500 {
+            return Err(ProbeError::Other(format!("probe HTTP {}", head.status)));
+        }
+        Ok(rtt_ms)
+    }
+
     /// Perform one HTTP/1.1 keep-alive probe and return RTT in milliseconds.
+    ///
+    /// Ensures TCP+TLS transport setup (and any silent reconnect after server keep-alive
+    /// close) completes strictly BEFORE `Instant::now()` starts so handshake time is never
+    /// reported as a latency spike.
     pub fn measure_rtt_ms(&mut self, timeout: Duration) -> Result<f64, String> {
-        let mut last_err = String::new();
-        for attempt in 0..2 {
-            if self.conn.is_none() {
-                self.connect(timeout)?;
-            }
-            let req = format!(
-                "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
-                self.url.path,
-                self.url.host_header()
-            );
-            let Some(reader) = self.conn.as_mut() else {
-                continue;
-            };
-            let t0 = Instant::now();
-            let write_res = reader
-                .get_mut()
-                .write_all(req.as_bytes())
-                .and_then(|_| reader.get_mut().flush());
-            if let Err(e) = write_res {
-                last_err = format!("probe write failed: {e}");
+        if self.conn.is_none() {
+            self.connect(timeout)?;
+        }
+        match self.send_and_read_probe(timeout) {
+            Ok(rtt_ms) => Ok(rtt_ms),
+            Err(ProbeError::ConnectionClosed(_)) => {
+                // Server closed an idle/keep-alive socket after N requests: silently drop,
+                // reconnect outside the timer, and retry once with a fresh Instant::now().
                 self.reset_conn();
-                if attempt == 0 {
-                    continue;
-                }
-                return Err(last_err);
-            }
-            match read_response_head(reader) {
-                Ok(head) => {
-                    let rtt_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    let drain_ok = drain_small_body(reader, &head).is_ok();
-                    if head.close || !drain_ok || head.status >= 500 {
+                self.connect(timeout)?;
+                match self.send_and_read_probe(timeout) {
+                    Ok(rtt_ms) => Ok(rtt_ms),
+                    Err(e) => {
                         self.reset_conn();
+                        Err(e.into_message())
                     }
-                    if head.status >= 500 {
-                        return Err(format!("probe HTTP {}", head.status));
-                    }
-                    return Ok(rtt_ms);
                 }
-                Err(e) => {
-                    last_err = e;
-                    self.reset_conn();
-                    if attempt == 0 {
-                        continue;
-                    }
-                    return Err(last_err);
-                }
+            }
+            Err(ProbeError::Other(e)) => {
+                self.reset_conn();
+                Err(e)
             }
         }
-        Err(last_err)
     }
 }
 
@@ -995,6 +1071,109 @@ mod tests {
             1,
             "download worker should reuse single keep-alive TCP connection"
         );
+
+        stop.store(true, Ordering::Release);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn probe_reconnect_excludes_handshake_delay_from_rtt() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let accepted_conns = Arc::new(AtomicUsize::new(0));
+        let accepted_bg = Arc::clone(&accepted_conns);
+
+        let srv = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let conn_num = accepted_bg.fetch_add(1, Ordering::AcqRel) + 1;
+                        let s_stop = Arc::clone(&stop_bg);
+                        thread::spawn(move || {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+                            let mut reader = BufReader::new(stream);
+                            let mut req_on_conn = 0usize;
+                            while !s_stop.load(Ordering::Acquire) {
+                                let mut req_line = String::new();
+                                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                                    break;
+                                }
+                                loop {
+                                    let mut h = String::new();
+                                    if reader.read_line(&mut h).unwrap_or(0) == 0
+                                        || h == "\r\n"
+                                        || h == "\n"
+                                    {
+                                        break;
+                                    }
+                                }
+                                req_on_conn += 1;
+                                // On connection #1, close the keep-alive socket silently when request #2 arrives!
+                                if conn_num == 1 && req_on_conn == 2 {
+                                    break;
+                                }
+                                let resp = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n";
+                                if reader.get_mut().write_all(resp).is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let probe_url = ParsedUrl::parse(&format!("http://127.0.0.1:{port}/probe")).unwrap();
+        let mut pc = ProbeClient::new(probe_url);
+        pc.connect_delay_for_test = Duration::from_millis(120);
+
+        // Request #1: starts unconnected, connects with 120 ms simulated TCP+TLS delay,
+        // yet reported RTT must exclude the 120 ms connect setup time!
+        let wall1 = Instant::now();
+        let rtt1 = pc
+            .measure_rtt_ms(Duration::from_millis(800))
+            .expect("probe #1");
+        assert!(
+            wall1.elapsed() >= Duration::from_millis(110),
+            "expected simulated initial connect delay to execute"
+        );
+        assert!(
+            rtt1 < 80.0,
+            "initial connect delay must be excluded from RTT, got {rtt1:.1} ms"
+        );
+        let local1 = pc.local_addr().expect("local_addr after probe #1");
+
+        // Request #2: server silently closes keep-alive socket #1 on request #2; client must
+        // drop the stale socket, reconnect with 120 ms handshake delay, reset Instant::now(),
+        // and retry cleanly so the 120 ms reconnect setup time is NEVER counted in rtt_ms!
+        let wall2 = Instant::now();
+        let rtt2 = pc
+            .measure_rtt_ms(Duration::from_millis(800))
+            .expect("probe #2 after silent keep-alive close");
+        assert!(
+            wall2.elapsed() >= Duration::from_millis(110),
+            "expected simulated reconnect delay to execute"
+        );
+        assert!(
+            rtt2 < 80.0,
+            "silent keep-alive reconnect handshake must be excluded from RTT, got {rtt2:.1} ms"
+        );
+        let local2 = pc.local_addr().expect("local_addr after probe #2");
+        assert_ne!(
+            local1, local2,
+            "expected new local ephemeral port after silent keep-alive reconnect"
+        );
+        assert_eq!(accepted_conns.load(Ordering::Acquire), 2);
 
         stop.store(true, Ordering::Release);
         let _ = srv.join();

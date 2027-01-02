@@ -1394,7 +1394,7 @@ mod tests {
         let m = module_manifest();
         validate_manifest(&m).expect("manifest must validate");
         assert_eq!(m.id, "zora.bufferbloat");
-        assert_eq!(m.version, "0.2.0");
+        assert_eq!(m.version, "0.2.1");
         assert_eq!(m.kind, ModuleKind::L2);
         assert_eq!(m.scope, ModuleScope::Remote);
         assert_eq!(m.min_zorad_version.as_deref(), Some("4.4.0"));

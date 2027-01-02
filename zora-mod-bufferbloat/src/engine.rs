@@ -1263,6 +1263,49 @@ impl LoadPhaseTracker {
     }
 }
 
+fn ensure_probes_connected(
+    probe: &mut ProbeClient,
+    probe_ef: &mut Option<ProbeClient>,
+    probe_cs1: &mut Option<ProbeClient>,
+    timeout: Duration,
+) {
+    let need_cs0 = probe.local_addr().is_none();
+    let need_ef = probe_ef.as_ref().is_some_and(|c| c.local_addr().is_none());
+    let need_cs1 = probe_cs1.as_ref().is_some_and(|c| c.local_addr().is_none());
+    if !need_cs0 && !need_ef && !need_cs1 {
+        return;
+    }
+    thread::scope(|s| {
+        let ef_h = if need_ef {
+            probe_ef.as_mut().map(|c| {
+                s.spawn(move || {
+                    let _ = c.connect(timeout);
+                })
+            })
+        } else {
+            None
+        };
+        let cs1_h = if need_cs1 {
+            probe_cs1.as_mut().map(|c| {
+                s.spawn(move || {
+                    let _ = c.connect(timeout);
+                })
+            })
+        } else {
+            None
+        };
+        if need_cs0 {
+            let _ = probe.connect(timeout);
+        }
+        if let Some(h) = ef_h {
+            let _ = h.join();
+        }
+        if let Some(h) = cs1_h {
+            let _ = h.join();
+        }
+    });
+}
+
 fn measure_probes(
     probe: &mut ProbeClient,
     probe_ef: &mut Option<ProbeClient>,
@@ -1288,6 +1331,22 @@ fn measure_probes(
         let cs1 = cs1_handle.and_then(|h| h.join().unwrap_or(None));
         ProbeSample { cs0, ef, cs1 }
     })
+}
+
+fn measure_and_sync_probes(
+    probe: &mut ProbeClient,
+    probe_ef: &mut Option<ProbeClient>,
+    probe_cs1: &mut Option<ProbeClient>,
+    dscp_session: &mut DscpSession,
+    timeout: Duration,
+) -> ProbeSample {
+    // Reconnect any closed probe sockets and sync nftables DSCP rules BEFORE probing,
+    // then sync again AFTER probing in case a silent keep-alive reconnect changed local_addr().
+    ensure_probes_connected(probe, probe_ef, probe_cs1, timeout);
+    dscp_session.sync(probe_ef, probe_cs1);
+    let sample = measure_probes(probe, probe_ef, probe_cs1, timeout);
+    dscp_session.sync(probe_ef, probe_cs1);
+    sample
 }
 
 struct DscpSession {
@@ -1453,12 +1512,7 @@ pub fn execute_benchmark(
     };
     let mut dscp_session = DscpSession::new(wan_iface.clone());
 
-    if let Some(ref mut ef_client) = probe_ef {
-        let _ = ef_client.connect(probe_timeout);
-    }
-    if let Some(ref mut cs1_client) = probe_cs1 {
-        let _ = cs1_client.connect(probe_timeout);
-    }
+    ensure_probes_connected(&mut probe, &mut probe_ef, &mut probe_cs1, probe_timeout);
     dscp_session.sync(&probe_ef, &probe_cs1);
 
     let mut timeline: Vec<TimelinePoint> = Vec::with_capacity(256);
@@ -1503,8 +1557,13 @@ pub fn execute_benchmark(
     let idle_deadline = Instant::now() + Duration::from_millis(timing.idle_ms);
     while !cancel.load(Ordering::Acquire) && Instant::now() < idle_deadline {
         let tick_start = Instant::now();
-        let sample = measure_probes(&mut probe, &mut probe_ef, &mut probe_cs1, probe_timeout);
-        dscp_session.sync(&probe_ef, &probe_cs1);
+        let sample = measure_and_sync_probes(
+            &mut probe,
+            &mut probe_ef,
+            &mut probe_cs1,
+            &mut dscp_session,
+            probe_timeout,
+        );
         idle_attempted += 1;
         match sample.cs0 {
             Some(ms) => idle_rtts.push(ms),
@@ -1611,8 +1670,13 @@ pub fn execute_benchmark(
         while !cancel.load(Ordering::Acquire) && Instant::now() < phase_deadline {
             let tick_start = Instant::now();
             let is_warmup = warmup_ms > 0 && (phase_start.elapsed().as_millis() as u64) < warmup_ms;
-            let sample = measure_probes(&mut probe, &mut probe_ef, &mut probe_cs1, probe_timeout);
-            dscp_session.sync(&probe_ef, &probe_cs1);
+            let sample = measure_and_sync_probes(
+                &mut probe,
+                &mut probe_ef,
+                &mut probe_cs1,
+                &mut dscp_session,
+                probe_timeout,
+            );
             tracker.record_tick(is_warmup, prev_bytes, 0, prev_ts, sample);
 
             let now_ts = Instant::now();
@@ -1747,8 +1811,13 @@ pub fn execute_benchmark(
         while !cancel.load(Ordering::Acquire) && Instant::now() < phase_deadline {
             let tick_start = Instant::now();
             let is_warmup = warmup_ms > 0 && (phase_start.elapsed().as_millis() as u64) < warmup_ms;
-            let sample = measure_probes(&mut probe, &mut probe_ef, &mut probe_cs1, probe_timeout);
-            dscp_session.sync(&probe_ef, &probe_cs1);
+            let sample = measure_and_sync_probes(
+                &mut probe,
+                &mut probe_ef,
+                &mut probe_cs1,
+                &mut dscp_session,
+                probe_timeout,
+            );
             tracker.record_tick(is_warmup, prev_bytes, 0, prev_ts, sample);
 
             let now_ts = Instant::now();
@@ -1907,9 +1976,13 @@ pub fn execute_benchmark(
                     let tick_start = Instant::now();
                     let is_warmup =
                         warmup_ms > 0 && (phase_start.elapsed().as_millis() as u64) < warmup_ms;
-                    let sample =
-                        measure_probes(&mut probe, &mut probe_ef, &mut probe_cs1, probe_timeout);
-                    dscp_session.sync(&probe_ef, &probe_cs1);
+                    let sample = measure_and_sync_probes(
+                        &mut probe,
+                        &mut probe_ef,
+                        &mut probe_cs1,
+                        &mut dscp_session,
+                        probe_timeout,
+                    );
                     tracker.record_tick(is_warmup, prev_dl_b, prev_ul_b, prev_ts, sample);
 
                     let now_ts = Instant::now();
