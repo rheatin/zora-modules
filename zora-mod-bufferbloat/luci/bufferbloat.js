@@ -29,11 +29,14 @@ function ensureBbStyles() {
 		'.zora-bb-head-row{display:flex;align-items:center;gap:10px;min-width:0;}' +
 		'.zora-bb-ring-svg,.zora-bb-ico{display:block;flex-shrink:0;}' +
 		'.zora-bb-controls{display:flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0;max-width:100%;flex-wrap:wrap;}' +
-		'.zora-bb-stepper{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0;}' +
+		'.zora-bb-stepper{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-top:1px solid var(--hairline);border-bottom:1px solid var(--hairline);min-width:0;}' +
 		'.zora-bb-stepper.is-rrul{grid-template-columns:repeat(2,minmax(0,1fr));}' +
-		'.zora-bb-step{border-radius:12px;padding:8px 10px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;display:flex;flex-direction:column;gap:4px;}' +
-		'.zora-bb-step.is-active{border-color:var(--accent);}' +
-		'.zora-bb-chart-wrap{position:relative;border-radius:12px;background:var(--surface-recessed);border:1px solid var(--hairline);padding:8px 10px 6px;min-width:0;overflow:visible;}' +
+		'.zora-bb-step{background:transparent;border:none;border-radius:0;border-left:1px solid var(--hairline);padding:7px 10px;min-width:0;display:flex;flex-direction:column;gap:4px;}' +
+		'.zora-bb-step:first-child{border-left:none;padding-left:2px;}' +
+		'.zora-bb-stepper.is-rrul .zora-bb-step:nth-child(odd){border-left:none;padding-left:2px;}' +
+		'.zora-bb-stepper.is-rrul .zora-bb-step:nth-child(n+3){border-top:1px solid var(--hairline);}' +
+		'.zora-bb-step.is-active{box-shadow:inset 0 2px 0 0 var(--accent);background:color-mix(in srgb,var(--accent) 4%,transparent);}' +
+		'.zora-bb-chart-wrap{position:relative;background:transparent;border:none;border-radius:0;padding:2px 0 0;min-width:0;overflow:visible;}' +
 		'.zora-bb-chart-grid{display:grid;grid-template-columns:40px minmax(0,1fr);gap:4px 6px;align-items:stretch;min-width:0;}' +
 		'.zora-bb-yaxis{display:flex;flex-direction:column;justify-content:space-between;min-width:0;text-align:right;font-size:var(--fs-pill);line-height:1;color:var(--ink-muted);user-select:none;padding:2px 0;}' +
 		'.zora-bb-yaxis-rtt{flex:84 1 0;display:flex;flex-direction:column;justify-content:space-between;min-height:0;padding:2px 0;white-space:nowrap;}' +
@@ -42,9 +45,10 @@ function ensureBbStyles() {
 		'.zora-bb-chart-stage{position:relative;min-width:0;}' +
 		'.zora-bb-chart-svg{display:block;width:100%;height:118px;}' +
 		'.zora-bb-chart-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:0 14px;text-align:center;font-size:var(--fs-xs);color:var(--ink-muted);pointer-events:none;}' +
-		'.zora-bb-scenarios{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;min-width:0;}' +
-		'.zora-bb-scenario{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;border-radius:12px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;}' +
-		'.zora-bb-dscp{display:flex;align-items:center;justify-content:space-between;gap:6px 8px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);min-width:0;}' +
+		'.zora-bb-scenarios{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;border-bottom:1px solid var(--hairline);min-width:0;}' +
+		'.zora-bb-scenario{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 10px;border:none;border-radius:0;background:transparent;border-left:1px solid var(--hairline);min-width:0;}' +
+		'.zora-bb-scenario:first-child{border-left:none;padding-left:2px;}' +
+		'.zora-bb-dscp{display:flex;align-items:center;justify-content:space-between;gap:6px 8px;flex-wrap:wrap;padding:7px 2px 2px;border:none;border-top:1px solid var(--hairline);border-radius:0;background:transparent;min-width:0;}' +
 		'.zora-bb-dscp-main{display:flex;align-items:flex-start;gap:6px;min-width:0;flex:1 1 180px;font-size:var(--fs-xs);line-height:1.4;color:var(--ink-primary);}' +
 		'.zora-bb-dscp-main>.z-status-dot{margin-top:5px;flex-shrink:0;}' +
 		'.zora-bb-dscp-chips{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0;}' +
@@ -65,19 +69,26 @@ function ensureBbStyles() {
 		'.bento-h-2 .zora-bb-col-left{gap:8px;}' +
 		'.bento-h-2 .zora-bb-col-stack,.bento-h-2 .zora-bb-col-right{gap:7px;}' +
 		'.bento-h-2 .zora-bb-top{gap:8px 10px;}' +
-		'.bento-h-2 .zora-bb-step{padding:6px 8px;gap:3px;}' +
-		'.bento-h-2 .zora-bb-scenario{padding:6px 8px;border-radius:10px;}' +
-		'.bento-h-2 .zora-bb-dscp{padding:6px 9px;}' +
-		'.bento-h-2 .zora-bb-chart-wrap{padding:7px 9px 5px;}' +
+		'.bento-h-2 .zora-bb-step{padding:5px 8px;gap:3px;}' +
+		'.bento-h-2 .zora-bb-step:first-child,.bento-h-2 .zora-bb-stepper.is-rrul .zora-bb-step:nth-child(odd){padding-left:2px;}' +
+		'.bento-h-2 .zora-bb-scenario{padding:5px 8px;}' +
+		'.bento-h-2 .zora-bb-scenario:first-child{padding-left:2px;}' +
+		'.bento-h-2 .zora-bb-dscp{padding:6px 2px 2px;}' +
+		'.bento-h-2 .zora-bb-chart-wrap{padding:0;}' +
 		'.bento-h-2 .zora-bb-chart-svg{height:88px;}' +
 		'@container (max-width:459px){' +
 			'.zora-bb-controls{width:100%;}' +
 			'.zora-bb-controls .zora-cselect-wrap{flex:1 1 130px;min-width:0;max-width:none;}' +
 			'.zora-bb-controls .zora-cselect-trigger{width:100%;}' +
 			'.zora-bb-stepper{grid-template-columns:repeat(2,minmax(0,1fr));}' +
-			'.zora-bb-step-span{grid-column:1 / -1;}' +
+			'.zora-bb-stepper .zora-bb-step:nth-child(2){border-left:none;padding-left:2px;border-top:1px solid var(--hairline);}' +
+			'.zora-bb-stepper .zora-bb-step:nth-child(3){border-left:1px solid var(--hairline);padding-left:10px;border-top:1px solid var(--hairline);}' +
+			'.zora-bb-stepper .zora-bb-step-span{grid-column:1 / -1;border-left:none;padding-left:2px;}' +
+			'.zora-bb-stepper .zora-bb-step:nth-child(n+4){border-top:1px solid var(--hairline);}' +
 			'.zora-bb-chart-svg{height:96px;}' +
 			'.zora-bb-scenarios{grid-template-columns:repeat(2,minmax(0,1fr));}' +
+			'.zora-bb-scenario:nth-child(odd){border-left:none;padding-left:2px;}' +
+			'.zora-bb-scenario:nth-child(n+3){border-top:1px solid var(--hairline);}' +
 		'}' +
 		'@container (min-width:760px){' +
 			'.zora-bb-chart-svg{height:144px;}' +
@@ -86,7 +97,15 @@ function ensureBbStyles() {
 		'}' +
 		'@container (min-width:760px) and (max-width:979px){' +
 			'.bento-h-2 .zora-bb-scenarios{grid-template-columns:repeat(2,minmax(0,1fr));}' +
+			'.bento-h-2 .zora-bb-scenario:nth-child(odd){border-left:none;padding-left:2px;}' +
+			'.bento-h-2 .zora-bb-scenario:nth-child(n+3){border-top:1px solid var(--hairline);}' +
 			'.bento-h-2 .zora-bb-controls .zora-cselect-wrap,.bento-h-2 .zora-bb-preset-sel{max-width:168px;}' +
+		'}' +
+		'@media (min-resolution:2dppx){' +
+			'.zora-bb-stepper,.zora-bb-step,.zora-bb-scenarios,.zora-bb-scenario,.zora-bb-dscp{border-width:0.5px;}' +
+		'}' +
+		'@media (prefers-contrast:more){' +
+			'.zora-bb-stepper,.zora-bb-step,.zora-bb-scenarios,.zora-bb-scenario,.zora-bb-dscp{border-width:1px;}' +
 		'}';
 	document.head.appendChild(st);
 }
@@ -212,9 +231,18 @@ function phaseLabel(phase) {
 	if (p === 'error') return L('测速异常', 'Benchmark error');
 	return L('就绪', 'Ready');
 }
-function dscpTone(status) {
-	var s = String(status || '').toLowerCase();
-	if (s === 'verified') return 'is-ok';
+function dscpTone(dscpOrStatus) {
+	var isObj = dscpOrStatus && typeof dscpOrStatus === 'object';
+	var s = String(isObj ? (dscpOrStatus.status || '') : (dscpOrStatus || '')).toLowerCase();
+	if (s === 'verified') {
+		if (isObj) {
+			var v = String(dscpOrStatus.verdict || '').toLowerCase();
+			if (v === 'upload_unsaturated' || v === 'no_egress_phase' || v === 'ef_worse' || dscpOrStatus.egress_saturated === false) {
+				return 'is-warn';
+			}
+		}
+		return 'is-ok';
+	}
 	if (s === 'tagged_no_qos' || s === 'bypassed_wan') return 'is-warn';
 	return 'is-muted';
 }
@@ -229,23 +257,18 @@ function dscpLabel(status) {
 var PRESET_EN_META = {
 	apple_cn: {
 		name: 'Apple CN Bidirectional (Recommended)',
-		desc: 'Direct Apple mensura CN CDN bidirectional test (Gigabit DL + /slurp UL) + low-latency HiCloud 204 probe.',
+		desc: 'Direct Apple mensura CN CDN bidirectional test (100M–1000M DL + /slurp saturates typical 50–100M+ residential UL) + HiCloud 204 probe; switch to cn_dual or a nearby full-rate Speedtest server if your ISP throttles /slurp',
 		warn: ''
 	},
 	cn_dual: {
 		name: 'CN Download + Cloudflare Upload',
-		desc: 'Direct Apple CDN downlink + Cloudflare upload + HiCloud 204 probe for alternate uplink comparison.',
-		warn: 'Upload uses Cloudflare edge; if proxy routing matches, uplink reflects the proxy path.'
+		desc: 'Direct Apple CDN Gigabit downlink + Cloudflare /__up upload + HiCloud 204 probe; alternate full-rate uplink node when /slurp is throttled',
+		warn: 'Upload uses Cloudflare edge; if proxy routing matches, uplink reflects the proxy path'
 	},
 	cloudflare: {
 		name: 'Cloudflare Global Bidirectional',
-		desc: 'Cloudflare global edge bidirectional download, upload, and latency probe.',
-		warn: 'Cloudflare nodes from Mainland CN may hit proxy routing or cross-border paths.'
-	},
-	aliyun_cn: {
-		name: 'Aliyun CN Mirror (Download Only)',
-		desc: 'Aliyun CN mirror download-only baseline + HiCloud 204 probe; no default upload URL (override in Settings if needed).',
-		warn: ''
+		desc: 'Cloudflare global edge bidirectional download, upload, and latency probe for overseas or cross-border full-rate benchmarks',
+		warn: 'Cloudflare nodes from Mainland CN may hit proxy routing or cross-border paths'
 	}
 };
 function localizeSourceName(sourceId, rawName) {
@@ -298,28 +321,56 @@ function formatDscpSummary(dscp) {
 	var wan = String(qos.wan_iface || '').trim() || 'WAN';
 	var qosShort = shortQosName(qos);
 	if (st === 'verified') {
+		var verdict = String(dscp.verdict || '').toLowerCase();
+		var egressPhase = String(dscp.egress_phase || '').toLowerCase();
+		var phaseTxt = egressPhase === 'bidirectional' ? L('双向', 'bidir') : L('上行', 'upload');
+		var noiseSuffix = '';
+		if (dscp.idle_baseline_noisy) {
+			var sp = Number(dscp.idle_spread_ms);
+			noiseSuffix = (isFinite(sp) && sp > 2.0)
+				? L(' · 空载基线差 ' + sp.toFixed(1) + 'ms', ' · idle spread ' + sp.toFixed(1) + 'ms')
+				: L(' · 空载单轨尖峰', ' · idle track spike');
+		}
+		if (verdict === 'no_egress_phase' || egressPhase === 'none') {
+			return L(
+				'队列已命中，本次未完成上行压测 · 下行不受本地出向 DSCP 影响',
+				'Queues hit, no upload phase — local outbound DSCP only shapes egress (download unaffected)'
+			);
+		}
+		if (verdict === 'upload_unsaturated' || dscp.egress_saturated === false) {
+			var ulAvg = Number(dscp.egress_ul_mbps_avg);
+			var refUl = Number(dscp.reference_ul_mbps);
+			var rateTxt = (isFinite(ulAvg) ? ulAvg.toFixed(1) : '0.0') +
+				((dscp.reference_ul_mbps != null && isFinite(refUl) && refUl > 0) ? (' / ' + Math.round(refUl) + ' Mbps') : ' Mbps');
+			return L(
+				'上行未打满（' + rateTxt + '），DSCP 队列优势未充分触发 · 下行不受出向 DSCP 影响',
+				'Upload unsaturated (' + rateTxt + ') — egress DSCP priority not triggered · download unaffected'
+			);
+		}
+		if (verdict === 'ef_worse') {
+			return L(
+				qosShort + ' 出向队列已命中 · EF 增量高于 CS0/CS1（排查路径抖动或队列限速）',
+				qosShort + ' egress hit · EF delta exceeded CS0/CS1 (check path jitter or shaper)'
+			) + noiseSuffix;
+		}
 		var efVal = (dscp.ef_delta_ms != null && isFinite(Number(dscp.ef_delta_ms))) ? Number(dscp.ef_delta_ms) : null;
 		var cs0Val = (dscp.cs0_delta_ms != null && isFinite(Number(dscp.cs0_delta_ms))) ? Number(dscp.cs0_delta_ms) : null;
 		var cs1Val = (dscp.cs1_delta_ms != null && isFinite(Number(dscp.cs1_delta_ms))) ? Number(dscp.cs1_delta_ms) : null;
 		var benefit = (cs0Val != null && efVal != null) ? (cs0Val - efVal) : null;
 		var cs1Gap = (cs1Val != null && efVal != null) ? (cs1Val - efVal) : null;
-		if ((benefit != null && benefit >= 2.0) || (cs1Gap != null && cs1Gap >= 3.0)) {
-			var bestGap = (benefit != null && benefit >= 2.0) ? benefit.toFixed(1) : cs1Gap.toFixed(1);
-			if (benefit != null && benefit >= 2.0) {
-				return L(
-					'QoS 优先队列生效 · EF 比默认快 ' + bestGap + ' ms',
-					'QoS priority active · EF ' + bestGap + ' ms faster under load'
-				);
-			}
+		if (verdict === 'ef_advantage' || (!verdict && ((benefit != null && benefit >= 2.0) || (cs1Gap != null && cs1Gap >= 3.0)))) {
+			var bestGap = (benefit != null && benefit >= 2.0)
+				? benefit.toFixed(1)
+				: ((cs1Gap != null && cs1Gap >= 3.0) ? cs1Gap.toFixed(1) : Math.max(benefit || 0, cs1Gap || 0).toFixed(1));
 			return L(
-				'QoS 优先队列生效 · EF 比后台快 ' + bestGap + ' ms',
-				'QoS priority active · EF ' + bestGap + ' ms faster under load'
-			);
+				'出向 QoS 优先队列生效（' + phaseTxt + '）· EF 比默认/后台快 ' + bestGap + ' ms',
+				'Egress QoS priority active (' + phaseTxt + ') · EF ' + bestGap + ' ms faster vs idle'
+			) + noiseSuffix;
 		}
 		return L(
-			qosShort + ' 队列已命中 · 当前出站裕量充足，各档延迟一致',
-			qosShort + ' queues hit · egress uncongested, all tiers flat'
-		);
+			qosShort + ' 出向队列已命中 · 上行压测下各档延迟一致（下行不受出向 DSCP 影响）',
+			qosShort + ' egress hit · all tiers flat under upload (download unaffected)'
+		) + noiseSuffix;
 	}
 	if (st === 'tagged_no_qos') {
 		return L(
@@ -340,6 +391,18 @@ function formatDscpSummary(dscp) {
 		return L('当前环境无法检测 WAN 队列', 'WAN queue inspection unavailable');
 	}
 	return dscp.summary ? String(dscp.summary) : dscpLabel(st);
+}
+function buildDscpTooltip(dscp) {
+	if (!dscp) return '';
+	var bits = [L('出向扣除空载基线 Δ · 下行不受本地出向 DSCP 影响', 'Egress Δ minus per-track idle p50 · download unaffected by local outbound DSCP')];
+	var idleParts = [];
+	if (dscp.cs0_idle_p50_ms != null && isFinite(Number(dscp.cs0_idle_p50_ms))) idleParts.push('CS0 ' + Number(dscp.cs0_idle_p50_ms).toFixed(1) + 'ms');
+	if (dscp.ef_idle_p50_ms != null && isFinite(Number(dscp.ef_idle_p50_ms))) idleParts.push('EF ' + Number(dscp.ef_idle_p50_ms).toFixed(1) + 'ms');
+	if (dscp.cs1_idle_p50_ms != null && isFinite(Number(dscp.cs1_idle_p50_ms))) idleParts.push('CS1 ' + Number(dscp.cs1_idle_p50_ms).toFixed(1) + 'ms');
+	if (idleParts.length) bits.push(L('空载 p50: ', 'Idle p50: ') + idleParts.join(' / '));
+	if (dscp.probe_resolved_ip) bits.push(L('探针 IP: ', 'Probe IP: ') + String(dscp.probe_resolved_ip));
+	if (dscp.idle_noise_note) bits.push(String(dscp.idle_noise_note));
+	return bits.join(' · ');
 }
 function localizeScenarioReason(reason) {
 	var raw = String(reason || '').trim();
@@ -842,22 +905,24 @@ function buildScenariosHtml(lv, rec) {
 
 function buildDscpBarHtml(lv, rec) {
 	var dscp = (lv && lv.dscp) || (rec && rec.dscp) || null;
-	var tone = dscp ? dscpTone(dscp.status) : 'is-muted';
+	var tone = dscp ? dscpTone(dscp) : 'is-muted';
 	var summary = formatDscpSummary(dscp);
+	var tip = buildDscpTooltip(dscp);
 	var metricsHtml = '';
 	if (dscp) {
 		var qos = dscp.qos_consumer || {};
+		var hasEgress = String(dscp.egress_phase || '').toLowerCase() !== 'none';
 		var hasCs1Delta = dscp.cs1_delta_ms != null && isFinite(Number(dscp.cs1_delta_ms));
 		var hasEfDelta = dscp.ef_loaded_p50_ms > 0 || dscp.status === 'verified' || hasCs1Delta;
-		if (hasEfDelta) {
-			metricsHtml += '<span class="z-tag is-mono tabular">' + esc('EF ' + fmtCompactSignedMs(dscp.ef_delta_ms)) + '</span>';
-			metricsHtml += '<span class="z-tag is-mono tabular">' + esc('CS0 ' + fmtCompactSignedMs(dscp.cs0_delta_ms)) + '</span>';
+		if (hasEgress && hasEfDelta) {
+			metricsHtml += '<span class="z-tag is-mono tabular" title="' + esc(tip) + '">' + esc('EF ' + fmtCompactSignedMs(dscp.ef_delta_ms)) + '</span>';
+			metricsHtml += '<span class="z-tag is-mono tabular" title="' + esc(tip) + '">' + esc('CS0 ' + fmtCompactSignedMs(dscp.cs0_delta_ms)) + '</span>';
 			if (hasCs1Delta) {
-				metricsHtml += '<span class="z-tag is-mono tabular">' + esc('CS1 ' + fmtCompactSignedMs(dscp.cs1_delta_ms)) + '</span>';
+				metricsHtml += '<span class="z-tag is-mono tabular" title="' + esc(tip) + '">' + esc('CS1 ' + fmtCompactSignedMs(dscp.cs1_delta_ms)) + '</span>';
 			}
-		} else if (dscp.benefit_ms != null && isFinite(Number(dscp.benefit_ms)) && Math.abs(Number(dscp.benefit_ms)) >= 0.1) {
+		} else if (hasEgress && dscp.benefit_ms != null && isFinite(Number(dscp.benefit_ms)) && Math.abs(Number(dscp.benefit_ms)) >= 0.1) {
 			var b = Number(dscp.benefit_ms);
-			metricsHtml += '<span class="z-tag is-mono tabular">' + esc('EF ' + (b >= 0 ? ('-' + b.toFixed(1)) : ('+' + Math.abs(b).toFixed(1))) + 'ms') + '</span>';
+			metricsHtml += '<span class="z-tag is-mono tabular" title="' + esc(tip) + '">' + esc('EF ' + (b >= 0 ? ('-' + b.toFixed(1)) : ('+' + Math.abs(b).toFixed(1))) + 'ms') + '</span>';
 		}
 		if (dscp.nft_applied) {
 			var voicePkts = Number(dscp.voice_qdisc_delta_pkts || 0);
@@ -872,7 +937,7 @@ function buildDscpBarHtml(lv, rec) {
 			}
 		}
 	}
-	return '<div class="zora-bb-dscp ' + tone + '" data-bb-dscp-bar="1">' +
+	return '<div class="zora-bb-dscp ' + tone + '" data-bb-dscp-bar="1"' + (tip ? (' title="' + esc(tip) + '"') : '') + '>' +
 		'<div class="zora-bb-dscp-main">' +
 			'<span class="z-status-dot" aria-hidden="true"></span><span>' + esc(summary) + '</span>' +
 		'</div>' +
@@ -1113,7 +1178,7 @@ function buildComparisonHtml(items, cmpIds) {
 		row(L('上传 +Δ · 速率', 'UL +Δ · Rate'), fmtUl(before), fmtUl(after), ulDeltaDiff != null ? fmtSignedMs(ulDeltaDiff) : '—', ulDeltaDiff != null ? deltaColor(ulDeltaDiff, true) : 'var(--ink-muted)') +
 		(hasBidir ? row(L('双向 +Δ · 速率', 'Bidir +Δ · Rate'), fmtBidir(before), fmtBidir(after), bidirDeltaDiff != null ? fmtSignedMs(bidirDeltaDiff) : '—', bidirDeltaDiff != null ? deltaColor(bidirDeltaDiff, true) : 'var(--ink-muted)') : '') +
 		row(L('满载 RPM', 'Loaded RPM'), esc(String(Math.round(Number(before.rpm_loaded || 0)))), esc(String(Math.round(Number(after.rpm_loaded || 0)))), (rpmDiff >= 0 ? '+' : '') + Math.round(rpmDiff), deltaColor(rpmDiff, false)) +
-		row(L('DSCP 队列验证', 'DSCP Proof'), esc(fmtDscp(before)), esc(fmtDscp(after)), after.dscp ? String(after.dscp.status || '—') : '—', after.dscp && after.dscp.status === 'verified' ? 'var(--ok)' : 'var(--ink-secondary)') +
+		row(L('DSCP 队列验证', 'DSCP Proof'), esc(fmtDscp(before)), esc(fmtDscp(after)), after.dscp ? String(after.dscp.status || '—') : '—', after.dscp && dscpTone(after.dscp) === 'is-ok' ? 'var(--ok)' : (after.dscp && dscpTone(after.dscp) === 'is-warn' ? 'var(--warn)' : 'var(--ink-secondary)')) +
 	'</div>';
 }
 
@@ -1682,7 +1747,7 @@ return baseclass.extend({
 							'<input type="text" class="zora-input" id="zora-bb-st-query" value="' + esc(stState.query || '') + '" style="flex:1 1 auto;min-width:0;" placeholder="' + esc(L('城市或运营商（留空自动就近）…', 'City or ISP (blank = nearest)…')) + '">' +
 							'<button type="button" class="btn-ghost is-sm" id="zora-bb-st-discover" style="flex-shrink:0;"' + (stState.loading ? ' disabled' : '') + '>' + esc(stState.loading ? L('探测中…', 'Probing…') : L('发现节点', 'Discover')) + '</button>' +
 						'</div>' +
-						'<div class="zora-field-hint">' + esc(L('自动探测附近 Ookla Speedtest 双向节点（需 speedtest.net 直连才能匹配本地运营商）', 'Probes nearby Ookla Speedtest bidirectional nodes (direct speedtest.net routing gives closest ISP)')) + '</div>' +
+						'<div class="zora-field-hint">' + esc(L('自动探测附近 Ookla Speedtest 双向节点（需 speedtest.net 直连才能匹配本地运营商）；部分校园/教育网或运营商节点（如 st_30852 等）可通过 /hello 与下载但会对无鉴权 /upload 限速至数 Mbps——验证出向 DSCP 队列请选用上行接近带宽上限的节点（或填写参考上行带宽）', 'Probes nearby Ookla Speedtest bidirectional nodes (direct speedtest.net routing matches your local ISP); some campus/education/ISP servers (e.g. st_30852) accept /hello and download but throttle unauthenticated /upload to a few Mbps — pick a server whose upload approaches your line rate (or set Reference Uplink Mbps) for valid egress DSCP verification')) + '</div>' +
 						'<div id="zora-bb-st-results"' + (stVisible ? '' : ' hidden') + ' style="' + (stVisible ? 'display:flex;' : 'display:none;') + 'flex-direction:column;gap:6px;min-width:0;">' + (stVisible ? buildSpeedtestResultsHtml() : '') + '</div>' +
 					'</div>' +
 
@@ -2016,7 +2081,7 @@ return baseclass.extend({
 						(r.dscp && r.dscp.status ? ('<span class="z-tag is-mono" style="flex-shrink:0;">' + esc(dscpLabel(r.dscp.status)) + '</span>') : '') +
 					'</div>' +
 					'<div class="zora-bb-hist-row3">' +
-						'<input type="text" class="zora-input" data-bb-note-input="' + esc(r.id) + '" value="' + esc(r.note || '') + '" placeholder="' + esc(L('备注（例如：QoSmate 90M / 关闭 SQM）', 'Note (e.g. QoSmate 90M / SQM off)...')) + '" style="flex:1 1 auto;min-width:0;height:var(--ctrl-h-sm);font-size:var(--fs-xs);">' +
+						'<input type="text" class="zora-input" data-bb-note-input="' + esc(r.id) + '" value="' + esc(r.note || '') + '" placeholder="' + esc(L('备注（例如：QoSmate 90M / 关闭 SQM）', 'Note (e.g. QoSmate 90M / SQM off)…')) + '" style="flex:1 1 auto;min-width:0;height:var(--ctrl-h-sm);font-size:var(--fs-xs);">' +
 						'<button type="button" class="btn-ghost is-sm" data-bb-note-save="' + esc(r.id) + '" style="flex-shrink:0;">' + esc(L('保存备注', 'Save Note')) + '</button>' +
 					'</div>' +
 				'</div>';

@@ -63,6 +63,50 @@ pub fn detect_wan_iface() -> Option<String> {
     parse_wan_iface_from_proc_route(&content)
 }
 
+/// Pure parser extracting QoSmate `option UPRATE '<kbps>'` (in kbps) from OpenWrt UCI text,
+/// returning `round1(kbps / 1000.0)` in Mbps when `> 0.0`.
+pub fn parse_qosmate_uprate_mbps(uci_text: &str) -> Option<f64> {
+    for raw_line in uci_text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let kw = parts.next()?;
+        if kw != "option" {
+            continue;
+        }
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        if !key.eq_ignore_ascii_case("UPRATE") {
+            continue;
+        }
+        let Some(val_raw) = parts.next() else {
+            continue;
+        };
+        let cleaned = val_raw.trim_matches(['\'', '"']);
+        let Ok(kbps) = cleaned.parse::<f64>() else {
+            continue;
+        };
+        if !kbps.is_finite() || kbps <= 0.0 {
+            continue;
+        }
+        let mbps = ((kbps / 1000.0) * 10.0).round() / 10.0;
+        if mbps > 0.0 {
+            return Some(mbps);
+        }
+    }
+    None
+}
+
+/// Read `/etc/config/qosmate` read-only and extract configured `UPRATE` in Mbps.
+/// Returns `None` cleanly on macOS or when QoSmate config is absent.
+pub fn detect_qosmate_uprate_mbps() -> Option<f64> {
+    let content = fs::read_to_string("/etc/config/qosmate").ok()?;
+    parse_qosmate_uprate_mbps(&content)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QosConsumer {
     /// `"qosmate"` | `"sqm_cake_diffserv"` | `"cake_besteffort"` | `"none"`
@@ -613,5 +657,27 @@ table inet zora_bufferbloat {
 ";
         assert_eq!(parse_nft_dscp_counters(nft_list), (37, 29));
         assert_eq!(parse_nft_dscp_counters("table inet zora_bufferbloat {}"), (0, 0));
+    }
+
+    #[test]
+    fn parses_qosmate_uprate_uci_in_kbps_to_mbps() {
+        let uci = "\
+config global 'global'
+\toption ENABLED '1'
+\toption WAN 'pppoe-wan'
+\toption DOWNRATE '930000'
+\toption UPRATE '93000'
+\toption ROOT_QDISC 'hfsc'
+";
+        assert_eq!(parse_qosmate_uprate_mbps(uci), Some(93.0));
+        assert_eq!(
+            parse_qosmate_uprate_mbps("option UPRATE \"50550\" # comment\n"),
+            Some(50.6)
+        );
+        assert_eq!(parse_qosmate_uprate_mbps("option UPRATE 120000\n"), Some(120.0));
+        assert_eq!(parse_qosmate_uprate_mbps("# option UPRATE '93000'\n"), None);
+        assert_eq!(parse_qosmate_uprate_mbps("option UPRATE '0'\n"), None);
+        assert_eq!(parse_qosmate_uprate_mbps("option UPRATE '-100'\n"), None);
+        assert_eq!(parse_qosmate_uprate_mbps("config global 'global'\n"), None);
     }
 }

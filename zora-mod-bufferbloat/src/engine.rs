@@ -9,9 +9,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::dscp::{
-    detect_qos_consumer, detect_wan_iface, read_qdisc_snapshot, DscpTagGuard, QosConsumer,
+    detect_qos_consumer, detect_qosmate_uprate_mbps, detect_wan_iface, read_qdisc_snapshot,
+    DscpTagGuard, QosConsumer,
 };
-use crate::http::{run_download_worker, run_upload_worker, ParsedUrl, ProbeClient};
+use crate::http::{
+    resolve_probe_addrs, run_download_worker, run_upload_worker, ParsedUrl, ProbeClient,
+};
 
 pub const MAX_HISTORY: usize = 90;
 pub const MAX_CUSTOM_SOURCES: usize = 16;
@@ -46,10 +49,10 @@ pub struct PresetSource {
     pub proxy_warning: Option<String>,
 }
 
-/// Map removed legacy builtin preset IDs (`ustc_cn`, `tuna_cn`) cleanly to `"apple_cn"`.
+/// Map removed legacy builtin preset IDs (`ustc_cn`, `tuna_cn`, `aliyun_cn`) cleanly to `"apple_cn"`.
 pub fn normalize_preset_id(id: &str) -> &str {
     match id.trim() {
-        "ustc_cn" | "tuna_cn" => "apple_cn",
+        "ustc_cn" | "tuna_cn" | "aliyun_cn" => "apple_cn",
         other => other,
     }
 }
@@ -62,7 +65,7 @@ pub fn builtin_presets() -> Vec<PresetSource> {
             download_url: "https://mensura.cdn-apple.com/api/v1/gm/large".to_string(),
             upload_url: "https://mensura.cdn-apple.com/api/v1/gm/slurp".to_string(),
             probe_url: "https://connectivitycheck.platform.hicloud.com/generate_204".to_string(),
-            note: "Apple 官方 mensura 国内 CDN 双向测速（千兆下行 + /slurp 上行）+ HiCloud 204 低延迟探针，默认开箱即测上下行".to_string(),
+            note: "Apple 官方 mensura 国内 CDN 双向测速（可打满国内 100M–1000M 下行与常规 50–100M+ 家宽 /slurp 上行）+ HiCloud 204 低延迟探针；若运营商对 /slurp 上行限速，请改用 cn_dual 或附近满速 Speedtest 节点".to_string(),
             proxy_warning: None,
         },
         PresetSource {
@@ -71,7 +74,7 @@ pub fn builtin_presets() -> Vec<PresetSource> {
             download_url: "https://mensura.cdn-apple.com/api/v1/gm/large".to_string(),
             upload_url: "https://speed.cloudflare.com/__up".to_string(),
             probe_url: "https://connectivitycheck.platform.hicloud.com/generate_204".to_string(),
-            note: "Apple CDN 国内直连千兆下行 + Cloudflare 上行 + HiCloud 204 探针，适合对比备选上传节点".to_string(),
+            note: "Apple CDN 国内直连千兆下行 + Cloudflare /__up 上行 + HiCloud 204 探针；适合 /slurp 上行受限时作为备选满载上传节点".to_string(),
             proxy_warning: Some(
                 "上传使用 Cloudflare 节点；若命中代理分流，测得上行含代理链路".to_string(),
             ),
@@ -82,17 +85,8 @@ pub fn builtin_presets() -> Vec<PresetSource> {
             download_url: "https://speed.cloudflare.com/__down?bytes=50000000".to_string(),
             upload_url: "https://speed.cloudflare.com/__up".to_string(),
             probe_url: "https://speed.cloudflare.com/__down?bytes=0".to_string(),
-            note: "Cloudflare 全球边缘节点双向测速与探针，适合海外或跨境链路基准评估".to_string(),
+            note: "Cloudflare 全球边缘节点全速双向测速（/__down + /__up）与低延迟探针，适合海外或跨境链路上下行满载基准评估".to_string(),
             proxy_warning: Some("Cloudflare 节点在国内可能命中代理或跨境路由".to_string()),
-        },
-        PresetSource {
-            id: "aliyun_cn".to_string(),
-            name: "阿里云国内镜像 (仅下载)".to_string(),
-            download_url: "https://mirrors.aliyun.com/debian/ls-lR.gz".to_string(),
-            upload_url: String::new(),
-            probe_url: "https://connectivitycheck.platform.hicloud.com/generate_204".to_string(),
-            note: "阿里云开源镜像国内单向下行基线 + HiCloud 204 探针；未配置默认上传源（可在设置中覆盖自定义上传 URL）".to_string(),
-            proxy_warning: None,
         },
     ]
 }
@@ -466,6 +460,32 @@ pub struct DscpVerification {
     pub default_qdisc_delta_pkts: u64,
     #[serde(default)]
     pub bulk_qdisc_delta_pkts: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_resolved_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cs0_idle_p50_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ef_idle_p50_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cs1_idle_p50_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_spread_ms: Option<f64>,
+    #[serde(default)]
+    pub idle_baseline_noisy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_noise_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_ul_mbps_avg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_ul_mbps_peak: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_ul_mbps: Option<f64>,
+    #[serde(default)]
+    pub egress_saturated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
     #[serde(default)]
     pub cs0_loaded_p50_ms: f64,
     #[serde(default)]
@@ -725,6 +745,85 @@ pub fn compute_latency_stats_with_loss(
     }
 }
 
+/// Detect cross-track idle baseline spread (> 2.0 ms) or single-track idle spike noise
+/// (max - p50 >= 25.0 ms on one track while another track stays <= 8.0 ms) across CS0/EF/CS1.
+pub fn detect_idle_baseline_noise(
+    cs0_rtts: &[f64],
+    ef_rtts: &[f64],
+    cs1_rtts: &[f64],
+) -> (Option<f64>, bool, Option<String>) {
+    let mut tracks: Vec<(&'static str, f64, f64, usize)> = Vec::with_capacity(3);
+    for (name, samples) in [("CS0", cs0_rtts), ("EF", ef_rtts), ("CS1", cs1_rtts)] {
+        let mut sorted: Vec<f64> = samples
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .collect();
+        if sorted.is_empty() {
+            continue;
+        }
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let p50 = percentile_sorted(&sorted, 0.50);
+        let max = *sorted.last().unwrap_or(&p50);
+        tracks.push((name, p50, max, sorted.len()));
+    }
+    if tracks.len() < 2 {
+        return (None, false, None);
+    }
+
+    let min_p50 = tracks
+        .iter()
+        .map(|(_, p50, _, _)| *p50)
+        .fold(f64::INFINITY, f64::min);
+    let max_p50 = tracks
+        .iter()
+        .map(|(_, p50, _, _)| *p50)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let spread_ms = round1((max_p50 - min_p50).max(0.0));
+
+    let tracks_ge3: Vec<(&'static str, f64)> = tracks
+        .iter()
+        .filter(|(_, _, _, cnt)| *cnt >= 3)
+        .map(|(name, p50, max, _)| (*name, (max - p50).max(0.0)))
+        .collect();
+    let (spike, spike_track, max_excess) = if tracks_ge3.len() >= 2 {
+        let mut best_name = "";
+        let mut max_ex = f64::NEG_INFINITY;
+        let mut min_ex = f64::INFINITY;
+        for (name, ex) in &tracks_ge3 {
+            if *ex > max_ex {
+                max_ex = *ex;
+                best_name = name;
+            }
+            if *ex < min_ex {
+                min_ex = *ex;
+            }
+        }
+        (max_ex >= 25.0 && min_ex <= 8.0, best_name, round1(max_ex))
+    } else {
+        (false, "", 0.0)
+    };
+
+    if spread_ms > 2.0 || spike {
+        let note = if spread_ms > 2.0 && spike {
+            format!(
+                "空载基线存在 {spread_ms:.1} ms 轨间差且 {spike_track} 轨出现 +{max_excess:.1} ms 单轨尖峰（已按各轨独立空载基线扣减）"
+            )
+        } else if spread_ms > 2.0 {
+            format!(
+                "空载基线轨间差 {spread_ms:.1} ms（已按各轨独立空载 p50 扣减，避免多轨基线偏移误判）"
+            )
+        } else {
+            format!(
+                "空载期间 {spike_track} 轨出现 +{max_excess:.1} ms 单轨尖峰抖动（路径噪声，非 QoS 队列差异）"
+            )
+        };
+        (Some(spread_ms), true, Some(note))
+    } else {
+        (Some(spread_ms), false, None)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DscpInputs {
     pub enabled: bool,
@@ -735,9 +834,18 @@ pub struct DscpInputs {
     pub voice_qdisc_delta_pkts: u64,
     pub default_qdisc_delta_pkts: u64,
     pub bulk_qdisc_delta_pkts: u64,
+    pub probe_resolved_ip: Option<String>,
     pub cs0_idle_p50_ms: f64,
     pub ef_idle_p50_ms: f64,
     pub cs1_idle_p50_ms: Option<f64>,
+    pub idle_spread_ms: Option<f64>,
+    pub idle_baseline_noisy: bool,
+    pub idle_noise_note: Option<String>,
+    /// Strictly `"bidirectional"` | `"upload"` | `"none"` (never `"download"`).
+    pub egress_phase: String,
+    pub egress_ul_mbps_avg: f64,
+    pub egress_ul_mbps_peak: f64,
+    pub reference_ul_mbps: Option<f64>,
     pub cs0_loaded_p50_ms: f64,
     pub ef_loaded_p50_ms: f64,
     pub cs1_loaded_p50_ms: Option<f64>,
@@ -754,7 +862,11 @@ fn delta_cmp_op(a: f64, b: f64) -> &'static str {
 }
 
 pub fn compute_dscp_verification(input: DscpInputs) -> DscpVerification {
-    let cs0_delta_ms = round1((input.cs0_loaded_p50_ms - input.cs0_idle_p50_ms).max(0.0));
+    let cs0_delta_ms = if input.cs0_loaded_p50_ms > 0.0 {
+        round1((input.cs0_loaded_p50_ms - input.cs0_idle_p50_ms).max(0.0))
+    } else {
+        0.0
+    };
     let ef_delta_ms = if input.ef_loaded_p50_ms > 0.0 {
         round1((input.ef_loaded_p50_ms - input.ef_idle_p50_ms).max(0.0))
     } else {
@@ -774,9 +886,35 @@ pub fn compute_dscp_verification(input: DscpInputs) -> DscpVerification {
         0.0
     };
 
-    let (status, summary) = if !input.enabled {
+    let ref_ul = input
+        .reference_ul_mbps
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(round1);
+    let egress_phase_str = {
+        let p = input.egress_phase.trim();
+        if p.is_empty() {
+            "none".to_string()
+        } else {
+            p.to_string()
+        }
+    };
+    let egress_ul_avg = round1(input.egress_ul_mbps_avg.max(0.0));
+    let egress_ul_peak = round1(input.egress_ul_mbps_peak.max(0.0));
+
+    let egress_saturated = if egress_phase_str == "none" || input.cs0_loaded_p50_ms <= 0.0 {
+        false
+    } else if let Some(r) = ref_ul {
+        // Require sustained average upload; a brief TCP send-buffer burst peak (e.g. 0.6 / 85.9 Mbps)
+        // does not keep the egress queue backlogged long enough for DSCP scheduling proof.
+        input.egress_ul_mbps_avg >= (r * 0.45).max(5.0)
+    } else {
+        input.egress_ul_mbps_avg >= 10.0
+    };
+
+    let (status, verdict, summary) = if !input.enabled {
         (
             "disabled".to_string(),
+            None,
             "DSCP EF 优先队列探针已关闭".to_string(),
         )
     } else if !input.nft_applied {
@@ -788,10 +926,11 @@ pub fn compute_dscp_verification(input: DscpInputs) -> DscpVerification {
                 input.qos_consumer.wan_iface
             )
         };
-        ("unavailable".to_string(), msg)
+        ("unavailable".to_string(), None, msg)
     } else if input.nft_tagged_packets == 0 && input.cs1_nft_tagged_packets == 0 {
         (
             "bypassed_wan".to_string(),
+            None,
             format!(
                 "EF 探针未经过 {}（nft 命中 0 包，可能走了代理出口）",
                 input.qos_consumer.wan_iface
@@ -809,36 +948,65 @@ pub fn compute_dscp_verification(input: DscpInputs) -> DscpVerification {
                 input.nft_tagged_packets, input.qos_consumer.detail
             )
         };
-        ("tagged_no_qos".to_string(), msg)
-    } else if let Some(cs1_d) = cs1_delta_ms {
-        let op1 = delta_cmp_op(ef_delta_ms, cs0_delta_ms);
-        let op2 = delta_cmp_op(cs0_delta_ms, cs1_d);
-        let target = if input.qos_consumer.kind == "qosmate" {
-            "QoSmate 1:11/1:13/1:15"
+        ("tagged_no_qos".to_string(), None, msg)
+    } else if !egress_saturated {
+        if egress_phase_str == "none" {
+            (
+                "verified".to_string(),
+                Some("no_egress_phase".to_string()),
+                "DSCP 队列已命中，但未完成上行压测（出向 DSCP 仅作用于上行/双向队列，下行方向不受本地出向 DSCP 影响）".to_string(),
+            )
         } else {
-            input.qos_consumer.detail.as_str()
-        };
-        (
-            "verified".to_string(),
-            format!(
-                "DSCP 三轨实证 · EF +{ef_delta_ms:.1}ms {op1} CS0 +{cs0_delta_ms:.1}ms {op2} CS1 +{cs1_d:.1}ms · 命中 {target}"
-            ),
-        )
-    } else if input.qos_consumer.kind == "qosmate" {
-        (
-            "verified".to_string(),
-            format!(
-                "DSCP EF 已命中 QoSmate 1:11 优先队列（EF +{ef_delta_ms:.1}ms vs CS0 +{cs0_delta_ms:.1}ms）"
-            ),
-        )
+            let ref_part = ref_ul
+                .map(|r| format!(" / 参考 {r:.0} Mbps"))
+                .unwrap_or_default();
+            (
+                "verified".to_string(),
+                Some("upload_unsaturated".to_string()),
+                format!(
+                    "DSCP 队列已命中，但上行未打满（{egress_ul_avg:.1} Mbps{ref_part}），DSCP 队列优势未充分触发 · 下行不受本地出向 DSCP 影响"
+                ),
+            )
+        }
     } else {
-        (
-            "verified".to_string(),
+        let v = if (cs0_delta_ms - ef_delta_ms) >= 2.0
+            || cs1_delta_ms.is_some_and(|c| c - ef_delta_ms >= 3.0)
+        {
+            "ef_advantage"
+        } else if (ef_delta_ms - cs0_delta_ms) >= 2.0
+            || cs1_delta_ms.is_some_and(|c| ef_delta_ms - c >= 3.0)
+        {
+            "ef_worse"
+        } else {
+            "ties_uncongested"
+        };
+        let phase_zh = if egress_phase_str == "bidirectional" {
+            "出向双向"
+        } else {
+            "出向上行"
+        };
+        let summary_txt = if let Some(cs1_d) = cs1_delta_ms {
+            let op1 = delta_cmp_op(ef_delta_ms, cs0_delta_ms);
+            let op2 = delta_cmp_op(cs0_delta_ms, cs1_d);
+            let target = if input.qos_consumer.kind == "qosmate" {
+                "QoSmate 1:11/1:13/1:15"
+            } else {
+                input.qos_consumer.detail.as_str()
+            };
             format!(
-                "DSCP EF 已命中 {} 优先队列（EF +{ef_delta_ms:.1}ms vs CS0 +{cs0_delta_ms:.1}ms）",
-                input.qos_consumer.detail
-            ),
-        )
+                "DSCP 三轨实证（{phase_zh}）· EF +{ef_delta_ms:.1}ms {op1} CS0 +{cs0_delta_ms:.1}ms {op2} CS1 +{cs1_d:.1}ms · 命中 {target} · 下行不受本地出向 DSCP 影响"
+            )
+        } else {
+            let target = if input.qos_consumer.kind == "qosmate" {
+                "QoSmate 1:11"
+            } else {
+                input.qos_consumer.detail.as_str()
+            };
+            format!(
+                "DSCP EF 已命中 {target} 优先队列（{phase_zh} · EF +{ef_delta_ms:.1}ms vs CS0 +{cs0_delta_ms:.1}ms · 下行不受本地出向 DSCP 影响）"
+            )
+        };
+        ("verified".to_string(), Some(v.to_string()), summary_txt)
     };
 
     DscpVerification {
@@ -850,6 +1018,24 @@ pub fn compute_dscp_verification(input: DscpInputs) -> DscpVerification {
         voice_qdisc_delta_pkts: input.voice_qdisc_delta_pkts,
         default_qdisc_delta_pkts: input.default_qdisc_delta_pkts,
         bulk_qdisc_delta_pkts: input.bulk_qdisc_delta_pkts,
+        probe_resolved_ip: input.probe_resolved_ip,
+        cs0_idle_p50_ms: (input.cs0_idle_p50_ms.is_finite() && input.cs0_idle_p50_ms > 0.0)
+            .then_some(round1(input.cs0_idle_p50_ms)),
+        ef_idle_p50_ms: (input.ef_idle_p50_ms.is_finite() && input.ef_idle_p50_ms > 0.0)
+            .then_some(round1(input.ef_idle_p50_ms)),
+        cs1_idle_p50_ms: input
+            .cs1_idle_p50_ms
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(round1),
+        idle_spread_ms: input.idle_spread_ms.filter(|v| v.is_finite()).map(round1),
+        idle_baseline_noisy: input.idle_baseline_noisy,
+        idle_noise_note: input.idle_noise_note,
+        egress_phase: Some(egress_phase_str),
+        egress_ul_mbps_avg: Some(egress_ul_avg),
+        egress_ul_mbps_peak: Some(egress_ul_peak),
+        reference_ul_mbps: ref_ul,
+        egress_saturated,
+        verdict,
         cs0_loaded_p50_ms: round1(input.cs0_loaded_p50_ms),
         ef_loaded_p50_ms: round1(input.ef_loaded_p50_ms),
         cs1_loaded_p50_ms,
@@ -1074,17 +1260,17 @@ pub fn build_advice(
                 "内核已为探针打标 DSCP，但 WAN 侧未检测到活跃 diffserv 队列：建议启用 QoSmate 或 SQM CAKE (diffserv4) 以保护实时语音与游戏流量。".to_string(),
             );
         }
-        "verified" => {
+        "verified" if dscp.egress_saturated => {
             if let Some(cs1_d) = dscp.cs1_delta_ms {
                 if cs1_d > dscp.ef_delta_ms + 5.0 {
                     advice.push(format!(
-                        "DSCP 三轨隔离生效：满载时 EF (+{:.1} ms) 与 CS0 (+{:.1} ms) 明显优于 CS1 Bulk (+{:.1} ms)，多级队列优先级有效。",
+                        "DSCP 三轨隔离生效：出向满载时 EF (+{:.1} ms) 与 CS0 (+{:.1} ms) 明显优于 CS1 Bulk (+{:.1} ms)，多级队列优先级有效。",
                         dscp.ef_delta_ms, dscp.cs0_delta_ms, cs1_d
                     ));
                 }
             } else if dscp.benefit_ms >= 5.0 {
                 advice.push(format!(
-                    "DSCP EF 优先队列生效：满载时 EF 仅膨胀 +{:.1} ms（比 CS0 低 {:.1} ms），实时业务已获隔离保护。",
+                    "DSCP EF 优先队列生效：出向满载时 EF 仅膨胀 +{:.1} ms（比 CS0 低 {:.1} ms），实时业务已获隔离保护。",
                     dscp.ef_delta_ms, dscp.benefit_ms
                 ));
             }
@@ -1476,17 +1662,36 @@ pub fn execute_benchmark(
     let probe_timeout = Duration::from_millis(1500);
     let warmup_ms = cfg.warmup_ms.min(MAX_WARMUP_MS);
 
-    let mut probe = ProbeClient::new(probe_url.clone());
+    let mut probe = ProbeClient::new_pinned(probe_url.clone(), probe_timeout, None);
     let mut probe_ef = if cfg.dscp_probe_enabled {
-        Some(ProbeClient::new(probe_url.clone()))
+        Some(ProbeClient::new_pinned(probe_url.clone(), probe_timeout, None))
     } else {
         None
     };
     let mut probe_cs1 = if cfg.dscp_probe_enabled && is_rrul {
-        Some(ProbeClient::new(probe_url))
+        Some(ProbeClient::new_pinned(probe_url.clone(), probe_timeout, None))
     } else {
         None
     };
+
+    // Pin all 3 DSCP probe tracks to the exact same resolved edge IP before idle probing
+    // so DNS round-robin / multi-CDN drift never skews CS0 vs EF vs CS1 RTTs.
+    let _ = probe.ensure_connected();
+    let pinned_addr = probe.peer_addr().or_else(|| {
+        resolve_probe_addrs(&probe_url)
+            .ok()
+            .and_then(|v| v.into_iter().next())
+    });
+    if let Some(addr) = pinned_addr {
+        probe.set_pinned_addr(Some(addr));
+        if let Some(ref mut ef) = probe_ef {
+            ef.set_pinned_addr(Some(addr));
+        }
+        if let Some(ref mut cs1) = probe_cs1 {
+            cs1.set_pinned_addr(Some(addr));
+        }
+    }
+    let probe_resolved_ip = pinned_addr.map(|a| a.ip().to_string());
 
     // Prepare kernel-verified DSCP probes (`EF`, and `CS1` in RRUL mode) when WAN is detectable.
     let wan_iface = if cfg.dscp_probe_enabled {
@@ -1610,6 +1815,8 @@ pub fn execute_benchmark(
     } else {
         Some(compute_latency_stats(&idle_cs1_rtts).p50_ms)
     };
+    let (idle_spread_ms, idle_baseline_noisy, idle_noise_note) =
+        detect_idle_baseline_noise(&idle_rtts, &idle_ef_rtts, &idle_cs1_rtts);
     let rpm_idle = compute_rpm(idle_stats.avg_ms);
     update_live(
         "idle",
@@ -1628,7 +1835,7 @@ pub fn execute_benchmark(
     // -------------------------------------------------------------------------
     // Phase 2: Download load (15s standard / 12s rrul)
     // -------------------------------------------------------------------------
-    let (dl_metrics, dl_ef_p50, dl_cs1_p50) = if let Some(ref url) = dl_url {
+    let (dl_metrics, _dl_ef_p50, _dl_cs1_p50) = if let Some(ref url) = dl_url {
         let phase_start = Instant::now();
         let phase_deadline = phase_start + Duration::from_millis(timing.dl_ms);
         let byte_cap = cfg.dl_max_mb.clamp(16, 4096) * 1024 * 1024;
@@ -2155,29 +2362,62 @@ pub fn execute_benchmark(
         (waveform_grade(worst).to_string(), round1(worst), loaded_rpm)
     };
 
-    // Prioritize upstream-saturated phases (bidirectional > upload > download) for DSCP egress verification.
-    let (cs0_loaded_p50_ms, ef_loaded_p50_ms, cs1_loaded_p50_ms) =
-        if let Some(b) = bidir_metrics.as_ref().filter(|b| b.status == "ok") {
-            (
-                b.latency.p50_ms,
-                bidir_ef_p50.or(ul_ef_p50).or(dl_ef_p50).unwrap_or(0.0),
-                bidir_cs1_p50.or(ul_cs1_p50).or(dl_cs1_p50),
-            )
-        } else if ul_ok {
-            (
-                ul_metrics.latency.p50_ms,
-                ul_ef_p50.or(dl_ef_p50).unwrap_or(0.0),
-                ul_cs1_p50.or(dl_cs1_p50),
-            )
-        } else if dl_ok {
-            (
-                dl_metrics.latency.p50_ms,
-                dl_ef_p50.unwrap_or(0.0),
-                dl_cs1_p50,
-            )
-        } else {
-            (0.0, 0.0, None)
-        };
+    // Strict egress-only DSCP phase selection: outbound DSCP only shapes local WAN egress
+    // (upload / bidirectional), never download; never mix tracks across phases.
+    let effective_ref_ul_mbps = cfg
+        .reference_ul_mbps
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .or_else(detect_qosmate_uprate_mbps);
+
+    let (
+        cs0_loaded_p50_ms,
+        ef_loaded_p50_ms,
+        cs1_loaded_p50_ms,
+        egress_phase,
+        egress_ul_mbps_avg,
+        egress_ul_mbps_peak,
+    ) = match (bidir_metrics.as_ref().filter(|b| b.status == "ok"), ul_ok) {
+        (Some(b), true) => {
+            let use_bidir = b.ul_mbps_avg >= (ul_metrics.mbps_avg * 0.6).max(5.0)
+                || b.ul_mbps_avg >= ul_metrics.mbps_avg;
+            if use_bidir {
+                (
+                    b.latency.p50_ms,
+                    bidir_ef_p50.unwrap_or(0.0),
+                    bidir_cs1_p50,
+                    "bidirectional".to_string(),
+                    b.ul_mbps_avg,
+                    b.ul_mbps_peak,
+                )
+            } else {
+                (
+                    ul_metrics.latency.p50_ms,
+                    ul_ef_p50.unwrap_or(0.0),
+                    ul_cs1_p50,
+                    "upload".to_string(),
+                    ul_metrics.mbps_avg,
+                    ul_metrics.mbps_peak,
+                )
+            }
+        }
+        (Some(b), false) => (
+            b.latency.p50_ms,
+            bidir_ef_p50.unwrap_or(0.0),
+            bidir_cs1_p50,
+            "bidirectional".to_string(),
+            b.ul_mbps_avg,
+            b.ul_mbps_peak,
+        ),
+        (None, true) => (
+            ul_metrics.latency.p50_ms,
+            ul_ef_p50.unwrap_or(0.0),
+            ul_cs1_p50,
+            "upload".to_string(),
+            ul_metrics.mbps_avg,
+            ul_metrics.mbps_peak,
+        ),
+        (None, false) => (0.0, 0.0, None, "none".to_string(), 0.0, 0.0),
+    };
 
     let dscp = compute_dscp_verification(DscpInputs {
         enabled: cfg.dscp_probe_enabled,
@@ -2188,9 +2428,17 @@ pub fn execute_benchmark(
         voice_qdisc_delta_pkts,
         default_qdisc_delta_pkts,
         bulk_qdisc_delta_pkts,
+        probe_resolved_ip,
         cs0_idle_p50_ms: idle_stats.p50_ms,
         ef_idle_p50_ms: ef_idle_p50,
         cs1_idle_p50_ms: cs1_idle_p50,
+        idle_spread_ms,
+        idle_baseline_noisy,
+        idle_noise_note,
+        egress_phase,
+        egress_ul_mbps_avg,
+        egress_ul_mbps_peak,
+        reference_ul_mbps: effective_ref_ul_mbps,
         cs0_loaded_p50_ms,
         ef_loaded_p50_ms,
         cs1_loaded_p50_ms,
@@ -2477,9 +2725,17 @@ mod tests {
             voice_qdisc_delta_pkts: 42,
             default_qdisc_delta_pkts: 5000,
             bulk_qdisc_delta_pkts: 0,
+            probe_resolved_ip: Some("114.114.114.114".to_string()),
             cs0_idle_p50_ms: 10.0,
             ef_idle_p50_ms: 10.0,
             cs1_idle_p50_ms: None,
+            idle_spread_ms: Some(0.0),
+            idle_baseline_noisy: false,
+            idle_noise_note: None,
+            egress_phase: "upload".to_string(),
+            egress_ul_mbps_avg: 85.0,
+            egress_ul_mbps_peak: 92.0,
+            reference_ul_mbps: Some(93.0),
             cs0_loaded_p50_ms: 42.1,
             ef_loaded_p50_ms: 13.3,
             cs1_loaded_p50_ms: None,
@@ -2492,6 +2748,7 @@ mod tests {
             ..base.clone()
         });
         assert_eq!(d_off.status, "disabled");
+        assert_eq!(d_off.verdict, None);
 
         let d_unavail = compute_dscp_verification(DscpInputs {
             nft_applied: false,
@@ -2499,6 +2756,7 @@ mod tests {
             ..base.clone()
         });
         assert_eq!(d_unavail.status, "unavailable");
+        assert_eq!(d_unavail.verdict, None);
 
         let d_bypass = compute_dscp_verification(DscpInputs {
             nft_tagged_packets: 0,
@@ -2506,6 +2764,7 @@ mod tests {
         });
         assert_eq!(d_bypass.status, "bypassed_wan");
         assert!(d_bypass.summary.contains("pppoe-wan"));
+        assert_eq!(d_bypass.verdict, None);
 
         let d_noqos = compute_dscp_verification(DscpInputs {
             qos_consumer: qos_none,
@@ -2515,20 +2774,26 @@ mod tests {
         });
         assert_eq!(d_noqos.status, "tagged_no_qos");
         assert!(d_noqos.summary.contains("CS1 35"));
+        assert_eq!(d_noqos.verdict, None);
 
-        // Standard 2-track verification.
+        // Standard 2-track saturated egress verification.
         let d_ok = compute_dscp_verification(base.clone());
         assert_eq!(d_ok.status, "verified");
+        assert!(d_ok.egress_saturated);
+        assert_eq!(d_ok.verdict.as_deref(), Some("ef_advantage"));
+        assert_eq!(d_ok.probe_resolved_ip.as_deref(), Some("114.114.114.114"));
         assert_eq!(d_ok.cs0_delta_ms, 32.1);
         assert_eq!(d_ok.ef_delta_ms, 3.3);
         assert_eq!(d_ok.benefit_ms, 28.8);
         assert_eq!(d_ok.cs1_delta_ms, None);
         assert!(d_ok.summary.contains("QoSmate 1:11"));
+        assert!(d_ok.summary.contains("出向上行"));
 
-        // RRUL 3-track QoSmate verification.
+        // RRUL 3-track QoSmate verification (bidirectional egress).
         let d_3track = compute_dscp_verification(DscpInputs {
             cs1_nft_tagged_packets: 40,
             bulk_qdisc_delta_pkts: 38,
+            egress_phase: "bidirectional".to_string(),
             cs0_loaded_p50_ms: 34.8,
             ef_loaded_p50_ms: 13.2,
             cs1_idle_p50_ms: Some(10.0),
@@ -2536,14 +2801,17 @@ mod tests {
             ..base.clone()
         });
         assert_eq!(d_3track.status, "verified");
+        assert!(d_3track.egress_saturated);
+        assert_eq!(d_3track.verdict.as_deref(), Some("ef_advantage"));
         assert_eq!(d_3track.cs1_nft_tagged_packets, 40);
         assert_eq!(d_3track.bulk_qdisc_delta_pkts, 38);
         assert_eq!(d_3track.cs1_loaded_p50_ms, Some(96.5));
         assert_eq!(d_3track.cs1_delta_ms, Some(86.5));
-        assert_eq!(
-            d_3track.summary,
-            "DSCP 三轨实证 · EF +3.2ms < CS0 +24.8ms < CS1 +86.5ms · 命中 QoSmate 1:11/1:13/1:15"
-        );
+        assert!(d_3track.summary.contains("DSCP 三轨实证（出向双向）"));
+        assert!(d_3track
+            .summary
+            .contains("EF +3.2ms < CS0 +24.8ms < CS1 +86.5ms"));
+        assert!(d_3track.summary.contains("QoSmate 1:11/1:13/1:15"));
 
         // RRUL 3-track SQM CAKE verification.
         let d_cake = compute_dscp_verification(DscpInputs {
@@ -2554,11 +2822,212 @@ mod tests {
             ef_loaded_p50_ms: 12.0,
             cs1_idle_p50_ms: Some(10.0),
             cs1_loaded_p50_ms: Some(70.0),
-            ..base
+            ..base.clone()
         });
         assert_eq!(d_cake.status, "verified");
+        assert!(d_cake.egress_saturated);
+        assert_eq!(d_cake.verdict.as_deref(), Some("ef_advantage"));
         assert!(d_cake.summary.contains("DSCP 三轨实证"));
         assert!(d_cake.summary.contains("SQM CAKE (diffserv)"));
+
+        // Saturated flat tie & EF-worse verdicts.
+        let d_tie = compute_dscp_verification(DscpInputs {
+            cs0_loaded_p50_ms: 11.2,
+            ef_loaded_p50_ms: 11.0,
+            cs1_idle_p50_ms: Some(10.0),
+            cs1_loaded_p50_ms: Some(11.8),
+            ..base.clone()
+        });
+        assert_eq!(d_tie.verdict.as_deref(), Some("ties_uncongested"));
+
+        let d_worse = compute_dscp_verification(DscpInputs {
+            cs0_loaded_p50_ms: 12.0,
+            ef_loaded_p50_ms: 18.0,
+            ..base
+        });
+        assert_eq!(d_worse.verdict.as_deref(), Some("ef_worse"));
+    }
+
+    #[test]
+    fn dscp_upload_unsaturated_and_no_egress_phase_skip_win_loss_verdict() {
+        let qos_active = QosConsumer {
+            kind: "qosmate".to_string(),
+            active: true,
+            wan_iface: "pppoe-wan".to_string(),
+            detail: "QoSmate (HFSC+CAKE · EF → 1:11)".to_string(),
+        };
+        let mk = |phase: &str, ul_avg: f64, ul_peak: f64, ref_ul: Option<f64>| DscpInputs {
+            enabled: true,
+            qos_consumer: qos_active.clone(),
+            nft_applied: true,
+            nft_tagged_packets: 50,
+            cs1_nft_tagged_packets: 45,
+            voice_qdisc_delta_pkts: 50,
+            default_qdisc_delta_pkts: 1200,
+            bulk_qdisc_delta_pkts: 45,
+            probe_resolved_ip: Some("183.192.1.1".to_string()),
+            cs0_idle_p50_ms: 12.0,
+            ef_idle_p50_ms: 12.0,
+            cs1_idle_p50_ms: Some(12.0),
+            idle_spread_ms: Some(0.4),
+            idle_baseline_noisy: false,
+            idle_noise_note: None,
+            egress_phase: phase.to_string(),
+            egress_ul_mbps_avg: ul_avg,
+            egress_ul_mbps_peak: ul_peak,
+            reference_ul_mbps: ref_ul,
+            cs0_loaded_p50_ms: if phase == "none" { 0.0 } else { 28.0 },
+            ef_loaded_p50_ms: if phase == "none" { 0.0 } else { 14.0 },
+            cs1_loaded_p50_ms: if phase == "none" { None } else { Some(40.0) },
+        };
+
+        // Case 1: 26.2 Mbps against QoSmate/reference 93.0 Mbps -> < 45% avg -> unsaturated!
+        let unsat_ref = compute_dscp_verification(mk("upload", 26.2, 31.0, Some(93.0)));
+        assert_eq!(unsat_ref.status, "verified");
+        assert!(!unsat_ref.egress_saturated);
+        assert_eq!(unsat_ref.verdict.as_deref(), Some("upload_unsaturated"));
+        assert!(unsat_ref.summary.contains("上行未打满"));
+        assert!(unsat_ref.summary.contains("26.2 Mbps"));
+        assert!(unsat_ref.summary.contains("93 Mbps"));
+        assert!(!unsat_ref.summary.contains('<') && !unsat_ref.summary.contains('>'));
+
+        // Case 2: 2.1 Mbps with no reference_ul_mbps (< 10 Mbps avg) -> unsaturated!
+        let unsat_noref = compute_dscp_verification(mk("bidirectional", 2.1, 4.5, None));
+        assert_eq!(unsat_noref.status, "verified");
+        assert!(!unsat_noref.egress_saturated);
+        assert_eq!(unsat_noref.verdict.as_deref(), Some("upload_unsaturated"));
+        assert!(unsat_noref.summary.contains("上行未打满"));
+        assert!(!unsat_noref.summary.contains('<') && !unsat_noref.summary.contains('>'));
+
+        // Case 3: egress_phase == "none" (no upload/bidir completed) -> no_egress_phase!
+        let no_egress = compute_dscp_verification(mk("none", 0.0, 0.0, Some(93.0)));
+        assert_eq!(no_egress.status, "verified");
+        assert!(!no_egress.egress_saturated);
+        assert_eq!(no_egress.verdict.as_deref(), Some("no_egress_phase"));
+        assert!(no_egress.summary.contains("未完成上行压测"));
+        assert!(!no_egress.summary.contains('<') && !no_egress.summary.contains('>'));
+
+        // Case 4: Burst-only stalled upload (0.6 Mbps avg / 85.9 Mbps peak) must never count as
+        // saturated under either explicit reference_ul_mbps or fallback threshold.
+        for ref_ul in [Some(93.0), None] {
+            let burst_only = compute_dscp_verification(mk("upload", 0.6, 85.9, ref_ul));
+            assert_eq!(burst_only.status, "verified");
+            assert!(!burst_only.egress_saturated);
+            assert_eq!(burst_only.verdict.as_deref(), Some("upload_unsaturated"));
+            assert!(!burst_only.summary.contains('>') && !burst_only.summary.contains('<'));
+        }
+
+        // build_advice() must NOT emit DSCP latency comparison claims when !egress_saturated.
+        let dl_ok = PhaseMetrics {
+            status: "ok".to_string(),
+            reason: None,
+            bytes: 100_000_000,
+            duration_ms: 10_000,
+            mbps_avg: 800.0,
+            mbps_peak: 860.0,
+            latency: LatencyStats::default(),
+            delta_ms: 6.0,
+            rpm: 3000,
+            saturated: Some(true),
+        };
+        let ul_unsat = PhaseMetrics {
+            mbps_avg: 26.2,
+            mbps_peak: 31.0,
+            ..dl_ok.clone()
+        };
+        let adv = build_advice(
+            &dl_ok,
+            &ul_unsat,
+            None,
+            false,
+            Some(930.0),
+            Some(93.0),
+            &unsat_ref,
+        );
+        assert!(
+            !adv.iter().any(|line| line.contains("DSCP")),
+            "unsaturated DSCP must not emit DSCP comparison advice, got {adv:?}"
+        );
+    }
+
+    #[test]
+    fn dscp_per_track_idle_baseline_delta_and_noise_detection() {
+        // Differing per-track idle baselines (CS0=17.2, EF=15.1, CS1=13.8) -> spread = 3.4ms > 2.0ms.
+        let (spread, noisy, note) = detect_idle_baseline_noise(
+            &[17.0, 17.2, 17.4],
+            &[14.9, 15.1, 15.3],
+            &[13.6, 13.8, 14.0],
+        );
+        assert_eq!(spread, Some(3.4));
+        assert!(noisy);
+        assert!(note.as_deref().unwrap_or("").contains("3.4 ms"));
+
+        // Verify compute_dscp_verification subtracts EACH track's own idle baseline.
+        let qos_active = QosConsumer {
+            kind: "qosmate".to_string(),
+            active: true,
+            wan_iface: "pppoe-wan".to_string(),
+            detail: "QoSmate".to_string(),
+        };
+        let d = compute_dscp_verification(DscpInputs {
+            enabled: true,
+            qos_consumer: qos_active,
+            nft_applied: true,
+            nft_tagged_packets: 30,
+            cs1_nft_tagged_packets: 30,
+            voice_qdisc_delta_pkts: 30,
+            default_qdisc_delta_pkts: 1000,
+            bulk_qdisc_delta_pkts: 30,
+            probe_resolved_ip: Some("114.114.114.114".to_string()),
+            cs0_idle_p50_ms: 17.2,
+            ef_idle_p50_ms: 15.1,
+            cs1_idle_p50_ms: Some(13.8),
+            idle_spread_ms: spread,
+            idle_baseline_noisy: noisy,
+            idle_noise_note: note,
+            egress_phase: "upload".to_string(),
+            egress_ul_mbps_avg: 88.0,
+            egress_ul_mbps_peak: 92.0,
+            reference_ul_mbps: Some(93.0),
+            cs0_loaded_p50_ms: 27.2, // delta = 10.0
+            ef_loaded_p50_ms: 18.1,  // delta = 3.0
+            cs1_loaded_p50_ms: Some(43.8), // delta = 30.0
+        });
+        assert_eq!(d.cs0_idle_p50_ms, Some(17.2));
+        assert_eq!(d.ef_idle_p50_ms, Some(15.1));
+        assert_eq!(d.cs1_idle_p50_ms, Some(13.8));
+        assert_eq!(d.cs0_delta_ms, 10.0);
+        assert_eq!(d.ef_delta_ms, 3.0);
+        assert_eq!(d.cs1_delta_ms, Some(30.0));
+        assert_eq!(d.benefit_ms, 7.0);
+        assert!(d.idle_baseline_noisy);
+        assert_eq!(d.idle_spread_ms, Some(3.4));
+
+        // Single-track idle spike: EF spikes to 180ms while CS1 stays flat around 50ms (same p50=50ms -> spread=0, spike=true).
+        let (sp_spike, noisy_spike, note_spike) = detect_idle_baseline_noise(
+            &[49.8, 50.0, 50.0, 50.5],
+            &[49.9, 50.0, 50.0, 180.0],
+            &[49.7, 50.0, 50.0, 50.2],
+        );
+        assert_eq!(sp_spike, Some(0.0));
+        assert!(noisy_spike);
+        assert!(note_spike.as_deref().unwrap_or("").contains("EF"));
+
+        // Clean quiet baselines within <= 2.0ms and no spikes.
+        let (sp_clean, noisy_clean, note_clean) = detect_idle_baseline_noise(
+            &[14.8, 15.0, 15.2, 16.0],
+            &[15.8, 16.0, 16.3, 17.5],
+            &[16.6, 17.0, 17.2, 18.0],
+        );
+        assert_eq!(sp_clean, Some(2.0));
+        assert!(!noisy_clean);
+        assert_eq!(note_clean, None);
+
+        // Fewer than 2 populated tracks -> None, false, None.
+        assert_eq!(
+            detect_idle_baseline_noise(&[10.0, 11.0, 12.0], &[], &[]),
+            (None, false, None)
+        );
     }
 
     #[test]
@@ -2708,16 +3177,16 @@ mod tests {
     }
 
     #[test]
-    fn curated_four_presets_and_legacy_preset_migration() {
+    fn curated_three_bidirectional_presets_and_legacy_preset_migration() {
         let presets = builtin_presets();
-        assert_eq!(presets.len(), 4);
+        assert_eq!(presets.len(), 3);
         let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, vec!["apple_cn", "cn_dual", "cloudflare", "aliyun_cn"]);
+        assert_eq!(ids, vec!["apple_cn", "cn_dual", "cloudflare"]);
 
         let bidir_count = presets.iter().filter(|p| !p.upload_url.is_empty()).count();
         let dl_only_count = presets.iter().filter(|p| p.upload_url.is_empty()).count();
         assert_eq!(bidir_count, 3);
-        assert_eq!(dl_only_count, 1);
+        assert_eq!(dl_only_count, 0);
 
         let apple = &presets[0];
         assert_eq!(apple.id, "apple_cn");
@@ -2730,28 +3199,30 @@ mod tests {
             "https://mensura.cdn-apple.com/api/v1/gm/slurp"
         );
         assert!(apple.proxy_warning.is_none());
+        assert!(apple.note.contains("/slurp"));
 
         assert!(presets[1].proxy_warning.is_some());
         assert!(presets[2].proxy_warning.is_some());
-        assert!(presets[3].upload_url.is_empty());
-        assert!(presets[3].proxy_warning.is_none());
 
-        // Legacy removed presets ustc_cn / tuna_cn migrate seamlessly to apple_cn.
-        let cfg = BufferbloatConfig {
-            preset_id: "ustc_cn".to_string(),
-            ..BufferbloatConfig::default()
-        };
-        let r_ustc = cfg.resolve_source(None).expect("ustc_cn must migrate");
-        assert_eq!(r_ustc.id, "apple_cn");
-        assert_eq!(
-            r_ustc.upload_url,
-            "https://mensura.cdn-apple.com/api/v1/gm/slurp"
-        );
-
-        let r_tuna = cfg
-            .resolve_source(Some("tuna_cn"))
-            .expect("tuna_cn override must migrate");
-        assert_eq!(r_tuna.id, "apple_cn");
-        assert!(cfg.resolve_source(Some("nonexistent_preset")).is_err());
+        // Legacy removed presets ustc_cn / tuna_cn / aliyun_cn migrate seamlessly to apple_cn.
+        for legacy in ["ustc_cn", "tuna_cn", "aliyun_cn"] {
+            let cfg = BufferbloatConfig {
+                preset_id: legacy.to_string(),
+                ..BufferbloatConfig::default()
+            };
+            let resolved = cfg.resolve_source(None).expect("legacy preset must migrate");
+            assert_eq!(resolved.id, "apple_cn");
+            assert_eq!(
+                resolved.upload_url,
+                "https://mensura.cdn-apple.com/api/v1/gm/slurp"
+            );
+            let via_ov = cfg
+                .resolve_source(Some(legacy))
+                .expect("legacy override must migrate");
+            assert_eq!(via_ov.id, "apple_cn");
+        }
+        assert!(BufferbloatConfig::default()
+            .resolve_source(Some("nonexistent_preset"))
+            .is_err());
     }
 }

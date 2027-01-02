@@ -1425,7 +1425,7 @@ mod tests {
         let m = module_manifest();
         validate_manifest(&m).expect("manifest must validate");
         assert_eq!(m.id, "zora.bufferbloat");
-        assert_eq!(m.version, "0.2.4");
+        assert_eq!(m.version, "0.2.5");
         assert_eq!(m.kind, ModuleKind::L2);
         assert_eq!(m.scope, ModuleScope::Remote);
         assert_eq!(m.min_zorad_version.as_deref(), Some("4.4.0"));
@@ -1555,6 +1555,8 @@ mod tests {
             rec["dscp"]["status"].as_str(),
             Some("unavailable" | "bypassed_wan" | "tagged_no_qos" | "verified")
         ));
+        assert_eq!(rec["dscp"]["probe_resolved_ip"].as_str(), Some("127.0.0.1"));
+        assert_eq!(rec["dscp"]["egress_phase"].as_str(), Some("upload"));
         assert!(matches!(
             rec["scenarios"]["gaming"]["level"].as_str(),
             Some("ok" | "warn" | "fail")
@@ -1744,8 +1746,8 @@ mod tests {
             panic!("expected Read response");
         };
         let presets = data["presets"].as_array().expect("presets array");
-        assert_eq!(presets.len(), 4);
-        // No preset should hardcode LAN 192.168.1.80; 3 bidirectional + 1 download-only; Cloudflare & cn_dual carry explicit warnings.
+        assert_eq!(presets.len(), 3);
+        // No preset should hardcode LAN 192.168.1.80; all 3 built-ins are bidirectional; Cloudflare & cn_dual carry explicit warnings.
         let mut saw_cf_warn = false;
         let mut saw_cn_dual = false;
         let mut saw_apple_bidir = false;
@@ -1781,12 +1783,12 @@ mod tests {
             }
         }
         assert_eq!(bidir_count, 3, "expected 3 bidirectional presets");
-        assert_eq!(dl_only_count, 1, "expected 1 download-only preset");
+        assert_eq!(dl_only_count, 0, "expected 0 download-only presets");
         assert!(saw_apple_bidir, "apple_cn default must be bidirectional with mensura /slurp");
         assert!(saw_cf_warn, "cloudflare preset must include explicit warning");
         assert!(saw_cn_dual, "cn_dual preset must configure both download and upload URLs with warning");
 
-        // Legacy removed presets ustc_cn / tuna_cn migrate seamlessly via config_set & start().
+        // Legacy removed presets ustc_cn / tuna_cn / aliyun_cn migrate seamlessly via config_set & start().
         let mig_ustc = module
             .write_action("config_set", &json!({ "preset_id": "ustc_cn" }))
             .expect("config_set ustc_cn must migrate");
@@ -1795,18 +1797,28 @@ mod tests {
             .write_action("config_set", &json!({ "preset_id": "tuna_cn" }))
             .expect("config_set tuna_cn must migrate");
         assert_eq!(mig_tuna["config"]["preset_id"], "apple_cn");
+        let mig_aliyun = module
+            .write_action("config_set", &json!({ "preset_id": "aliyun_cn" }))
+            .expect("config_set aliyun_cn must migrate");
+        assert_eq!(mig_aliyun["config"]["preset_id"], "apple_cn");
 
-        // Verify start() auto-migrates persisted legacy config.json containing ustc_cn.
-        let mig_root = TempRoot::new("legacy-preset-start");
-        let mig_data = mig_root.0.join("data");
-        fs::create_dir_all(&mig_data).unwrap();
-        fs::write(mig_data.join("config.json"), r#"{"preset_id":"ustc_cn"}"#).unwrap();
-        let mut mig_mod = BufferbloatModule::new(BufferbloatRuntimeConfig::new(&mig_root.0));
-        let mig_ctx = ModuleContext::new(&mig_root.0, MODULE_ID);
-        mig_mod.start(&mig_ctx).unwrap();
-        let mig_cfg = mig_mod.read_action("config_get", &json!({})).unwrap();
-        assert_eq!(mig_cfg["config"]["preset_id"], "apple_cn");
-        mig_mod.stop(&mig_ctx).unwrap();
+        // Verify start() auto-migrates persisted legacy config.json containing aliyun_cn / ustc_cn.
+        for legacy_id in ["ustc_cn", "aliyun_cn"] {
+            let mig_root = TempRoot::new(&format!("legacy-preset-{legacy_id}"));
+            let mig_data = mig_root.0.join("data");
+            fs::create_dir_all(&mig_data).unwrap();
+            fs::write(
+                mig_data.join("config.json"),
+                format!(r#"{{"preset_id":"{legacy_id}"}}"#),
+            )
+            .unwrap();
+            let mut mig_mod = BufferbloatModule::new(BufferbloatRuntimeConfig::new(&mig_root.0));
+            let mig_ctx = ModuleContext::new(&mig_root.0, MODULE_ID);
+            mig_mod.start(&mig_ctx).unwrap();
+            let mig_cfg = mig_mod.read_action("config_get", &json!({})).unwrap();
+            assert_eq!(mig_cfg["config"]["preset_id"], "apple_cn");
+            mig_mod.stop(&mig_ctx).unwrap();
+        }
 
         // Config overrides & test_mode/warmup/dscp validation.
         let cfg_upd = module

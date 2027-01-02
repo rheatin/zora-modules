@@ -151,6 +151,19 @@ fn shared_tls_config() -> Arc<ClientConfig> {
     }))
 }
 
+/// Resolve probe host addresses and sort IPv4 before IPv6 for deterministic WAN routing.
+pub fn resolve_probe_addrs(url: &ParsedUrl) -> Result<Vec<SocketAddr>, String> {
+    let mut addrs: Vec<SocketAddr> = (url.host.as_str(), url.port)
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {}:{} failed: {e}", url.host, url.port))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("no addresses resolved for {}", url.host));
+    }
+    addrs.sort_by_key(|a| if a.is_ipv4() { 0u8 } else { 1u8 });
+    Ok(addrs)
+}
+
 pub enum HttpTransport {
     Plain(TcpStream),
     Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
@@ -161,38 +174,36 @@ impl HttpTransport {
         url: &ParsedUrl,
         connect_timeout: Duration,
         io_timeout: Duration,
+        pinned_addr: Option<SocketAddr>,
     ) -> Result<Self, String> {
-        let addrs: Vec<SocketAddr> = (url.host.as_str(), url.port)
-            .to_socket_addrs()
-            .map_err(|e| format!("resolve {}:{} failed: {e}", url.host, url.port))?
-            .collect();
-        if addrs.is_empty() {
-            return Err(format!("no addresses resolved for {}", url.host));
-        }
-        // Prefer IPv4 first on dual-stack OpenWrt gateways for deterministic WAN routing.
-        let mut sorted = addrs;
-        sorted.sort_by_key(|a| if a.is_ipv4() { 0u8 } else { 1u8 });
-
-        let mut last_err = String::new();
-        let mut stream_opt = None;
-        let connect_deadline = Instant::now() + connect_timeout;
-        for addr in sorted.into_iter().take(4) {
-            let rem = connect_deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
-                if last_err.is_empty() {
-                    last_err = "connect timeout".to_string();
-                }
-                break;
-            }
-            match TcpStream::connect_timeout(&addr, rem) {
-                Ok(s) => {
-                    stream_opt = Some(s);
+        let tcp = if let Some(addr) = pinned_addr {
+            // Connect directly to the pinned edge socket without re-running DNS,
+            // preserving `url.host` for TLS SNI and HTTP Host headers.
+            TcpStream::connect_timeout(&addr, connect_timeout)
+                .map_err(|e| format!("connect {} ({addr}) failed ({e})", url.host))?
+        } else {
+            let sorted = resolve_probe_addrs(url)?;
+            let mut last_err = String::new();
+            let mut stream_opt = None;
+            let connect_deadline = Instant::now() + connect_timeout;
+            for addr in sorted.into_iter().take(4) {
+                let rem = connect_deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    if last_err.is_empty() {
+                        last_err = "connect timeout".to_string();
+                    }
                     break;
                 }
-                Err(e) => last_err = format!("{addr}: {e}"),
+                match TcpStream::connect_timeout(&addr, rem) {
+                    Ok(s) => {
+                        stream_opt = Some(s);
+                        break;
+                    }
+                    Err(e) => last_err = format!("{addr}: {e}"),
+                }
             }
-        }
-        let tcp = stream_opt.ok_or_else(|| format!("connect {} failed ({last_err})", url.host))?;
+            stream_opt.ok_or_else(|| format!("connect {} failed ({last_err})", url.host))?
+        };
         let _ = tcp.set_nodelay(true);
         let _ = tcp.set_read_timeout(Some(io_timeout));
         let _ = tcp.set_write_timeout(Some(io_timeout));
@@ -451,6 +462,8 @@ fn drain_small_body<R: BufRead>(reader: &mut R, head: &ResponseHead) -> Result<(
 /// Independent persistent HTTP/1.1 keep-alive RTT probe client.
 pub struct ProbeClient {
     url: ParsedUrl,
+    default_timeout: Duration,
+    pinned_addr: Option<SocketAddr>,
     conn: Option<BufReader<HttpTransport>>,
     local_addr: Option<SocketAddr>,
     peer_addr: Option<SocketAddr>,
@@ -460,8 +473,18 @@ pub struct ProbeClient {
 
 impl ProbeClient {
     pub fn new(url: ParsedUrl) -> Self {
+        Self::new_pinned(url, Duration::from_millis(1500), None)
+    }
+
+    pub fn new_pinned(
+        url: ParsedUrl,
+        timeout: Duration,
+        pinned_addr: Option<SocketAddr>,
+    ) -> Self {
         Self {
             url,
+            default_timeout: timeout,
+            pinned_addr,
             conn: None,
             local_addr: None,
             peer_addr: None,
@@ -470,12 +493,25 @@ impl ProbeClient {
         }
     }
 
+    pub fn set_pinned_addr(&mut self, addr: Option<SocketAddr>) {
+        self.pinned_addr = addr;
+    }
+
+    pub fn pinned_addr(&self) -> Option<SocketAddr> {
+        self.pinned_addr
+    }
+
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.local_addr
     }
 
     pub fn peer_addr(&self) -> Option<SocketAddr> {
         self.peer_addr
+    }
+
+    /// Establish the underlying TCP (+ TLS) transport using the client's default timeout.
+    pub fn ensure_connected(&mut self) -> Result<(), String> {
+        self.connect(self.default_timeout)
     }
 
     /// Establish the underlying TCP (+ TLS) transport up front if not already connected.
@@ -487,7 +523,7 @@ impl ProbeClient {
         if !self.connect_delay_for_test.is_zero() {
             std::thread::sleep(self.connect_delay_for_test);
         }
-        let t = HttpTransport::connect(&self.url, timeout, timeout)?;
+        let t = HttpTransport::connect(&self.url, timeout, timeout, self.pinned_addr)?;
         self.local_addr = t.local_addr();
         self.peer_addr = t.peer_addr();
         self.conn = Some(BufReader::with_capacity(4096, t));
@@ -701,7 +737,7 @@ pub fn fetch_text_get(url: &str, timeout_ms: u64, max_bytes: usize) -> Result<St
         if rem.is_zero() {
             return Err("HTTP GET timed out".to_string());
         }
-        let mut transport = HttpTransport::connect(&active_url, rem, rem)?;
+        let mut transport = HttpTransport::connect(&active_url, rem, rem, None)?;
         let io_rem = deadline.saturating_duration_since(Instant::now());
         if io_rem.is_zero() {
             return Err("HTTP GET timed out after connect".to_string());
@@ -931,7 +967,7 @@ pub fn run_download_worker(
         if stream_head.is_none() {
             let mut redirect_hops = 0usize;
             while redirect_hops <= MAX_REDIRECTS {
-                let mut transport = match HttpTransport::connect(&active_url, conn_to, io_to) {
+                let mut transport = match HttpTransport::connect(&active_url, conn_to, io_to, None) {
                     Ok(t) => t,
                     Err(e) => {
                         last_err = Some(e);
@@ -1035,7 +1071,7 @@ pub fn run_upload_worker(
         let io_to = remaining.min(Duration::from_millis(1500));
         let conn_to = remaining.min(Duration::from_millis(2500));
 
-        let mut transport = match HttpTransport::connect(url, conn_to, io_to) {
+        let mut transport = match HttpTransport::connect(url, conn_to, io_to, None) {
             Ok(t) => t,
             Err(e) => {
                 last_err = Some(e);
@@ -1411,6 +1447,115 @@ mod tests {
 
         assert!(fetch_text_get(&format!("http://127.0.0.1:{port}/big"), 2000, 16).is_err());
         assert!(fetch_text_get(&format!("http://127.0.0.1:{port}/404"), 2000, 1024).is_err());
+
+        stop.store(true, Ordering::Release);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn probe_client_pinned_addr_skips_dns_preserves_host_and_reuses_ip_on_reconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let pinned = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        // Also confirm resolve_probe_addrs resolves numeric loopback cleanly with IPv4 first.
+        let numeric_url =
+            ParsedUrl::parse(&format!("http://127.0.0.1:{}/probe", pinned.port())).unwrap();
+        let resolved = resolve_probe_addrs(&numeric_url).expect("resolve loopback");
+        assert_eq!(resolved.first().copied(), Some(pinned));
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let seen_hosts: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_hosts_bg = Arc::clone(&seen_hosts);
+        let accepted_conns = Arc::new(AtomicUsize::new(0));
+        let accepted_bg = Arc::clone(&accepted_conns);
+
+        let srv = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let conn_num = accepted_bg.fetch_add(1, Ordering::AcqRel) + 1;
+                        let s_stop = Arc::clone(&stop_bg);
+                        let hosts = Arc::clone(&seen_hosts_bg);
+                        thread::spawn(move || {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                            let mut reader = BufReader::new(stream);
+                            let mut req_on_conn = 0usize;
+                            while !s_stop.load(Ordering::Acquire) {
+                                let mut req_line = String::new();
+                                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                                    break;
+                                }
+                                let mut host_hdr = String::new();
+                                loop {
+                                    let mut h = String::new();
+                                    if reader.read_line(&mut h).unwrap_or(0) == 0
+                                        || h == "\r\n"
+                                        || h == "\n"
+                                    {
+                                        break;
+                                    }
+                                    let Some((k, v)) = h.split_once(':') else {
+                                        continue;
+                                    };
+                                    if k.trim().eq_ignore_ascii_case("host") {
+                                        host_hdr = v.trim().to_string();
+                                    }
+                                }
+                                req_on_conn += 1;
+                                // Force a silent keep-alive close on connection #1's 3rd request
+                                // so ProbeClient reconnects using its pinned SocketAddr.
+                                if conn_num == 1 && req_on_conn == 3 {
+                                    break;
+                                }
+                                hosts.lock().unwrap().push(host_hdr);
+                                let resp = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n";
+                                if reader.get_mut().write_all(resp).is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // Non-resolvable virtual domain: must succeed strictly via pinned SocketAddr without DNS.
+        let virtual_url = ParsedUrl::parse("http://probe.example.test/probe").unwrap();
+        let mut pc = ProbeClient::new_pinned(virtual_url, Duration::from_millis(500), Some(pinned));
+        assert_eq!(pc.pinned_addr(), Some(pinned));
+
+        pc.ensure_connected().expect("pinned initial connect");
+        assert_eq!(pc.peer_addr(), Some(pinned));
+        let local1 = pc.local_addr().expect("local_addr #1");
+
+        // Probe #1 & #2 reuse the initial keep-alive connection.
+        assert!(pc.measure_rtt_ms(Duration::from_millis(500)).is_ok());
+        assert!(pc.measure_rtt_ms(Duration::from_millis(500)).is_ok());
+        assert_eq!(pc.local_addr(), Some(local1));
+        assert_eq!(pc.peer_addr(), Some(pinned));
+
+        // Probe #3 triggers silent close -> reconnect must stay pinned to the exact same SocketAddr.
+        assert!(pc.measure_rtt_ms(Duration::from_millis(500)).is_ok());
+        let local2 = pc.local_addr().expect("local_addr #2");
+        assert_ne!(local1, local2, "expected reconnect on new local port");
+        assert_eq!(pc.peer_addr(), Some(pinned));
+        assert_eq!(accepted_conns.load(Ordering::Acquire), 2);
+
+        let hosts = seen_hosts.lock().unwrap().clone();
+        assert_eq!(hosts.len(), 3);
+        assert!(
+            hosts.iter().all(|h| h == "probe.example.test"),
+            "all pinned probes must send virtual Host header, got {hosts:?}"
+        );
 
         stop.store(true, Ordering::Release);
         let _ = srv.join();
