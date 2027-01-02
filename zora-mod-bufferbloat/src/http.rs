@@ -175,8 +175,16 @@ impl HttpTransport {
 
         let mut last_err = String::new();
         let mut stream_opt = None;
+        let connect_deadline = Instant::now() + connect_timeout;
         for addr in sorted.into_iter().take(4) {
-            match TcpStream::connect_timeout(&addr, connect_timeout) {
+            let rem = connect_deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                if last_err.is_empty() {
+                    last_err = "connect timeout".to_string();
+                }
+                break;
+            }
+            match TcpStream::connect_timeout(&addr, rem) {
                 Ok(s) => {
                     stream_opt = Some(s);
                     break;
@@ -494,7 +502,11 @@ impl ProbeClient {
 
     /// Send one HTTP/1.1 probe on an already-established transport, timing strictly
     /// around request write + response header read (never TCP/TLS handshake setup).
-    fn send_and_read_probe(&mut self, timeout: Duration) -> Result<f64, ProbeError> {
+    fn send_and_read_probe(
+        &mut self,
+        timeout: Duration,
+        require_2xx: bool,
+    ) -> Result<f64, ProbeError> {
         let req = format!(
             "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
             self.url.path,
@@ -522,32 +534,32 @@ impl ProbeClient {
         let head = read_response_head_probe(reader)?;
         let rtt_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let drain_ok = drain_small_body(reader, &head).is_ok();
-        if head.close || !drain_ok || head.status >= 500 {
+        let bad_status = if require_2xx {
+            !(200..300).contains(&head.status)
+        } else {
+            head.status >= 500
+        };
+        if head.close || !drain_ok || bad_status {
             self.reset_conn();
         }
-        if head.status >= 500 {
+        if bad_status {
             return Err(ProbeError::Other(format!("probe HTTP {}", head.status)));
         }
         Ok(rtt_ms)
     }
 
-    /// Perform one HTTP/1.1 keep-alive probe and return RTT in milliseconds.
-    ///
-    /// Ensures TCP+TLS transport setup (and any silent reconnect after server keep-alive
-    /// close) completes strictly BEFORE `Instant::now()` starts so handshake time is never
-    /// reported as a latency spike.
-    pub fn measure_rtt_ms(&mut self, timeout: Duration) -> Result<f64, String> {
+    fn measure_rtt_inner(&mut self, timeout: Duration, require_2xx: bool) -> Result<f64, String> {
         if self.conn.is_none() {
             self.connect(timeout)?;
         }
-        match self.send_and_read_probe(timeout) {
+        match self.send_and_read_probe(timeout, require_2xx) {
             Ok(rtt_ms) => Ok(rtt_ms),
             Err(ProbeError::ConnectionClosed(_)) => {
                 // Server closed an idle/keep-alive socket after N requests: silently drop,
                 // reconnect outside the timer, and retry once with a fresh Instant::now().
                 self.reset_conn();
                 self.connect(timeout)?;
-                match self.send_and_read_probe(timeout) {
+                match self.send_and_read_probe(timeout, require_2xx) {
                     Ok(rtt_ms) => Ok(rtt_ms),
                     Err(e) => {
                         self.reset_conn();
@@ -561,6 +573,167 @@ impl ProbeClient {
             }
         }
     }
+
+    /// Perform one HTTP/1.1 keep-alive probe and return RTT in milliseconds.
+    ///
+    /// Ensures TCP+TLS transport setup (and any silent reconnect after server keep-alive
+    /// close) completes strictly BEFORE `Instant::now()` starts so handshake time is never
+    /// reported as a latency spike.
+    pub fn measure_rtt_ms(&mut self, timeout: Duration) -> Result<f64, String> {
+        self.measure_rtt_inner(timeout, false)
+    }
+
+    /// Like `measure_rtt_ms`, but rejects non-2xx responses (used for OoklaServer `/hello` checks).
+    pub fn measure_rtt_ms_2xx(&mut self, timeout: Duration) -> Result<f64, String> {
+        self.measure_rtt_inner(timeout, true)
+    }
+}
+
+fn read_bounded_body<R: BufRead>(
+    reader: &mut R,
+    head: &ResponseHead,
+    max_bytes: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    if head.status == 204 || head.status == 304 || (100..200).contains(&head.status) {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut scratch = [0u8; 4096];
+
+    if head.chunked {
+        loop {
+            if Instant::now() >= deadline {
+                return Err("HTTP GET timed out reading chunked body".to_string());
+            }
+            let mut size_line = String::new();
+            let n = reader
+                .read_line(&mut size_line)
+                .map_err(|e| format!("read chunk size failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let hex = size_line.split(';').next().unwrap_or("").trim();
+            if hex.is_empty() {
+                continue;
+            }
+            let mut rem = usize::from_str_radix(hex, 16)
+                .map_err(|_| format!("invalid chunk size '{hex}'"))?;
+            if rem == 0 {
+                let mut crlf = String::new();
+                let _ = reader.read_line(&mut crlf);
+                break;
+            }
+            if out.len().saturating_add(rem) > max_bytes {
+                return Err(format!("response exceeded {max_bytes} byte cap"));
+            }
+            while rem > 0 {
+                if Instant::now() >= deadline {
+                    return Err("HTTP GET timed out reading chunk payload".to_string());
+                }
+                let want = rem.min(scratch.len());
+                let got = reader
+                    .read(&mut scratch[..want])
+                    .map_err(|e| format!("read chunk payload failed: {e}"))?;
+                if got == 0 {
+                    return Err("EOF in chunked response body".to_string());
+                }
+                out.extend_from_slice(&scratch[..got]);
+                rem -= got;
+            }
+            let mut crlf = String::new();
+            let _ = reader.read_line(&mut crlf);
+        }
+        return Ok(out);
+    }
+
+    if let Some(cl) = head.content_length {
+        if cl > max_bytes as u64 {
+            return Err(format!(
+                "response Content-Length {cl} exceeded {max_bytes} byte cap"
+            ));
+        }
+        let mut rem = cl as usize;
+        out.reserve(rem.min(32 * 1024));
+        while rem > 0 {
+            if Instant::now() >= deadline {
+                return Err("HTTP GET timed out reading response body".to_string());
+            }
+            let want = rem.min(scratch.len());
+            let got = reader
+                .read(&mut scratch[..want])
+                .map_err(|e| format!("read response body failed: {e}"))?;
+            if got == 0 {
+                return Err("EOF reading response body".to_string());
+            }
+            out.extend_from_slice(&scratch[..got]);
+            rem -= got;
+        }
+        return Ok(out);
+    }
+
+    loop {
+        if Instant::now() >= deadline {
+            return Err("HTTP GET timed out reading EOF response".to_string());
+        }
+        let got = reader
+            .read(&mut scratch)
+            .map_err(|e| format!("read response body failed: {e}"))?;
+        if got == 0 {
+            break;
+        }
+        if out.len().saturating_add(got) > max_bytes {
+            return Err(format!("response exceeded {max_bytes} byte cap"));
+        }
+        out.extend_from_slice(&scratch[..got]);
+    }
+    Ok(out)
+}
+
+/// Perform a bounded HTTP/HTTPS GET request and return the UTF-8 response body.
+/// Supports redirects (up to `MAX_REDIRECTS`), `Content-Length`, and `Transfer-Encoding: chunked`.
+pub fn fetch_text_get(url: &str, timeout_ms: u64, max_bytes: usize) -> Result<String, String> {
+    let mut active_url = ParsedUrl::parse(url)?;
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(200));
+
+    for _hop in 0..=MAX_REDIRECTS {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err("HTTP GET timed out".to_string());
+        }
+        let mut transport = HttpTransport::connect(&active_url, rem, rem)?;
+        let io_rem = deadline.saturating_duration_since(Instant::now());
+        if io_rem.is_zero() {
+            return Err("HTTP GET timed out after connect".to_string());
+        }
+        transport.set_io_timeout(io_rem);
+
+        let req = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: application/json, */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            active_url.path,
+            active_url.host_header()
+        );
+        transport
+            .write_all(req.as_bytes())
+            .and_then(|_| transport.flush())
+            .map_err(|e| format!("HTTP GET write failed: {e}"))?;
+
+        let mut reader = BufReader::with_capacity(8192, transport);
+        let head = read_response_head(&mut reader)?;
+        if matches!(head.status, 301 | 302 | 303 | 307 | 308) && head.location.is_some() {
+            let loc = head.location.as_deref().unwrap_or("");
+            active_url = active_url.resolve_redirect(loc)?;
+            continue;
+        }
+        if !(200..300).contains(&head.status) {
+            return Err(format!("HTTP {}", head.status));
+        }
+        let bytes = read_bounded_body(&mut reader, &head, max_bytes, deadline)?;
+        return String::from_utf8(bytes)
+            .map_err(|e| format!("HTTP response is not valid UTF-8: {e}"));
+    }
+
+    Err("too many HTTP redirects".to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1174,6 +1347,70 @@ mod tests {
             "expected new local ephemeral port after silent keep-alive reconnect"
         );
         assert_eq!(accepted_conns.load(Ordering::Acquire), 2);
+
+        stop.store(true, Ordering::Release);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn fetch_text_get_handles_content_length_chunked_redirect_and_cap() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+
+        let srv = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                        let mut reader = BufReader::new(stream);
+                        let mut req_line = String::new();
+                        if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                        loop {
+                            let mut h = String::new();
+                            if reader.read_line(&mut h).unwrap_or(0) == 0
+                                || h == "\r\n"
+                                || h == "\n"
+                            {
+                                break;
+                            }
+                        }
+                        let resp: Vec<u8> = match path {
+                            "/cl" => b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}".to_vec(),
+                            "/chunked" => b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\n[{\"a\"\r\n4\r\n:1}]\r\n0\r\n\r\n".to_vec(),
+                            "/redir" => b"HTTP/1.1 302 Found\r\nLocation: /chunked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                            "/big" => b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n0123456789012345678901234567890123456789012345678901234567890123".to_vec(),
+                            _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                        };
+                        let _ = reader.get_mut().write_all(&resp);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cl = fetch_text_get(&format!("http://127.0.0.1:{port}/cl"), 2000, 1024).unwrap();
+        assert_eq!(cl, "{\"ok\":true}");
+
+        let ch = fetch_text_get(&format!("http://127.0.0.1:{port}/chunked"), 2000, 1024).unwrap();
+        assert_eq!(ch, "[{\"a\":1}]");
+
+        let rd = fetch_text_get(&format!("http://127.0.0.1:{port}/redir"), 2000, 1024).unwrap();
+        assert_eq!(rd, "[{\"a\":1}]");
+
+        assert!(fetch_text_get(&format!("http://127.0.0.1:{port}/big"), 2000, 16).is_err());
+        assert!(fetch_text_get(&format!("http://127.0.0.1:{port}/404"), 2000, 1024).is_err());
 
         stop.store(true, Ordering::Release);
         let _ = srv.join();

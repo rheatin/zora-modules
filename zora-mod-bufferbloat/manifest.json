@@ -1,6 +1,6 @@
 {
   "id": "zora.bufferbloat",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "kind": "l2",
   "scope": "remote",
   "min_zorad_version": "4.4.0",
@@ -11,7 +11,8 @@
     "live",
     "history",
     "config_get",
-    "ui_schema"
+    "ui_schema",
+    "speedtest_discover"
   ],
   "write_actions": [
     "run_start",
@@ -27,7 +28,7 @@
   "signature": null,
   "limits": {
     "mem_mb": 32,
-    "rpc_timeout_ms": 2000,
+    "rpc_timeout_ms": 8000,
     "job_timeout_ms": 90000
   }
 }

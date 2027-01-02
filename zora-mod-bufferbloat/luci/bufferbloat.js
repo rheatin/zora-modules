@@ -1285,7 +1285,18 @@ return baseclass.extend({
 		});
 	},
 
+	_syncOverviewConfig: function(d) {
+		var host = this._lastHost;
+		if (!host || !d || !d.config) return;
+		if (!host.data) host.data = {};
+		if (!host.data.bufferbloat) return;
+		host.data.bufferbloat.config = d.config;
+		if (Array.isArray(d.presets) && d.presets.length) host.data.bufferbloat.presets = d.presets;
+		this.renderCard(host);
+	},
+
 	refresh: function(host, btn) {
+		this._lastHost = host;
 		var self = this, startTs = Date.now();
 		if (typeof zrpc.callModuleRead !== 'function') return Promise.resolve(false);
 		if (host._bbPromise) return host._bbPromise;
@@ -1324,6 +1335,7 @@ return baseclass.extend({
 	},
 
 	renderCard: function(host) {
+		this._lastHost = host;
 		ensureBbStyles();
 		var self = this;
 		var box = byHostId(host, 'zora-ext-' + WIDGET_ID + '-body');
@@ -1530,6 +1542,43 @@ return baseclass.extend({
 				upload_url: String((c && c.upload_url) || '')
 			};
 		});
+		var stState = (ctrl && ctrl._bbStState) || { query: '', nodes: null, warning: '', loading: false };
+		if (ctrl) ctrl._bbStState = stState;
+
+		var buildSpeedtestResultsHtml = function() {
+			if (stState.loading) {
+				return '<div class="zora-muted-note" style="font-size:var(--fs-xs);">' +
+					esc(L('正在探测附近 Ookla Speedtest 双向节点…', 'Probing nearby Ookla Speedtest nodes…')) +
+				'</div>';
+			}
+			var parts = [];
+			if (stState.warning) {
+				parts.push('<div class="z-banner is-compact is-warn"><span class="z-banner-dot" aria-hidden="true"></span><div class="z-banner-body">' + esc(stState.warning) + '</div></div>');
+			}
+			var list = asArray(stState.nodes);
+			if (list.length) {
+				list.forEach(function(node, idx) {
+					var sponsorTxt = String((node && (node.sponsor || node.name || node.host)) || 'Speedtest');
+					var locTxt = String((node && node.location) || '');
+					var rttVal = Number(node && node.rtt_ms);
+					var rttColor = (isFinite(rttVal) && rttVal <= 50) ? 'var(--ok)' : 'var(--warn)';
+					parts.push(
+						'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--hairline);">' +
+							'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1 1 200px;">' +
+								'<strong style="font-size:var(--fs-base);font-weight:600;color:var(--ink-primary);">' + esc(sponsorTxt) + '</strong>' +
+								(locTxt ? ('<span class="z-tag">' + esc(locTxt) + '</span>') : '') +
+								'<span class="z-tag">DL+UL</span>' +
+								'<span class="mono tabular" style="font-size:var(--fs-xs);font-weight:600;color:' + rttColor + ';">' + esc(fmtNum(node && node.rtt_ms, 1) + ' ms') + '</span>' +
+							'</div>' +
+							'<button type="button" class="btn-ghost is-xs" data-bb-use-st="' + idx + '" style="flex-shrink:0;">' + esc(L('设为测速源', 'Use')) + '</button>' +
+						'</div>'
+					);
+				});
+			} else if (stState.nodes !== null && !stState.warning) {
+				parts.push('<div class="zora-muted-note" style="font-size:var(--fs-xs);">' + esc(L('未发现可达的 Speedtest 节点，请尝试更换城市或运营商关键词', 'No reachable Speedtest nodes found — try another city or ISP')) + '</div>');
+			}
+			return parts.join('');
+		};
 
 		var renderSourcesBody = function() {
 			var allSrc = allSourcesList(presets, { custom_sources: customList });
@@ -1560,6 +1609,7 @@ return baseclass.extend({
 				? ('<div class="z-banner is-compact is-warn"><span class="z-banner-dot" aria-hidden="true"></span><div class="z-banner-body">' + esc(activeMeta.proxy_warning) + '</div></div>')
 				: '';
 
+			var stVisible = !!(stState.loading || stState.nodes !== null || stState.warning);
 			var curMode = normalizeTestMode(cfg.test_mode);
 			panel.innerHTML =
 				'<div class="zora-set-stack" style="gap:14px;">' +
@@ -1579,6 +1629,16 @@ return baseclass.extend({
 							'<label class="zora-field"><span>' + esc(L('探针 URL 覆盖（可选）', 'Probe URL Override (optional)')) + '</span><input type="url" class="zora-input mono" id="zora-bb-cfg-probe-ov" value="' + esc(cfg.probe_url_override || '') + '" placeholder="' + esc(L('留空使用测速源默认探针 URL', 'Leave blank to use source default')) + '"></label>' +
 						'</div>' +
 						'<div class="zora-field-hint">' + esc(L('提示：国内运营商公开无鉴权上传口普遍已关闭，若需满速打满百兆电信/联通/移动上行，可填入自建 VPS/NAS 的任意 HTTP 200/204 POST 端点（如 Nginx return 204）', 'Tip: Public unauthenticated CN ISP upload endpoints are mostly closed; to saturate 100M+ domestic upstream, point Upload URL to any HTTP 200/204 POST sink (e.g. Nginx return 204)')) + '</div>' +
+					'</div>' +
+
+					'<div style="border-radius:14px;background:var(--surface-recessed);border:1px solid var(--hairline);padding:12px;display:flex;flex-direction:column;gap:10px;">' +
+						'<div style="font-size:var(--fs-sm);font-weight:600;color:var(--ink-primary);">' + esc(L('Speedtest 附近节点发现', 'Discover Speedtest Nodes')) + '</div>' +
+						'<div style="display:flex;gap:6px;align-items:center;min-width:0;">' +
+							'<input type="text" class="zora-input" id="zora-bb-st-query" value="' + esc(stState.query || '') + '" style="flex:1 1 auto;min-width:0;" placeholder="' + esc(L('城市或运营商（留空自动就近）…', 'City or ISP (blank = nearest)…')) + '">' +
+							'<button type="button" class="btn-ghost is-sm" id="zora-bb-st-discover" style="flex-shrink:0;"' + (stState.loading ? ' disabled' : '') + '>' + esc(stState.loading ? L('探测中…', 'Probing…') : L('发现节点', 'Discover')) + '</button>' +
+						'</div>' +
+						'<div class="zora-field-hint">' + esc(L('自动探测附近 Ookla Speedtest 双向节点（需 speedtest.net 直连才能匹配本地运营商）', 'Probes nearby Ookla Speedtest bidirectional nodes (direct speedtest.net routing gives closest ISP)')) + '</div>' +
+						'<div id="zora-bb-st-results"' + (stVisible ? '' : ' hidden') + ' style="' + (stVisible ? 'display:flex;' : 'display:none;') + 'flex-direction:column;gap:6px;min-width:0;">' + (stVisible ? buildSpeedtestResultsHtml() : '') + '</div>' +
 					'</div>' +
 
 					'<div style="border-radius:14px;background:var(--surface-recessed);border:1px solid var(--hairline);padding:12px;display:flex;flex-direction:column;gap:10px;">' +
@@ -1640,7 +1700,140 @@ return baseclass.extend({
 				cfg.reference_dl_mbps = (refDlEl && refDlEl.value.trim() !== '' && isFinite(Number(refDlEl.value)) && Number(refDlEl.value) > 0) ? Number(refDlEl.value) : null;
 				var refUlEl = q('zora-bb-cfg-reful');
 				cfg.reference_ul_mbps = (refUlEl && refUlEl.value.trim() !== '' && isFinite(Number(refUlEl.value)) && Number(refUlEl.value) > 0) ? Number(refUlEl.value) : null;
+				var stQEl = q('zora-bb-st-query');
+				if (stQEl) stState.query = String(stQEl.value || '').trim();
 			};
+
+			var refreshStResultsDom = function() {
+				var resBox = q('zora-bb-st-results');
+				var discBtn = q('zora-bb-st-discover');
+				var show = !!(stState.loading || stState.nodes !== null || stState.warning);
+				if (resBox) {
+					resBox.hidden = !show;
+					resBox.style.display = show ? 'flex' : 'none';
+					resBox.innerHTML = show ? buildSpeedtestResultsHtml() : '';
+				}
+				if (discBtn) {
+					discBtn.disabled = !!stState.loading;
+					discBtn.textContent = stState.loading ? L('探测中…', 'Probing…') : L('发现节点', 'Discover');
+				}
+			};
+
+			var triggerSpeedtestDiscover = function() {
+				if (stState.loading) return;
+				if (typeof zrpc.callModuleRead !== 'function') {
+					toast(L('模块读取 RPC 不可用', 'module_read RPC unavailable'), 'warn');
+					return;
+				}
+				var stQEl = q('zora-bb-st-query');
+				stState.query = String((stQEl && stQEl.value) || '').trim();
+				stState.loading = true;
+				stState.warning = '';
+				refreshStResultsDom();
+				var payload = stState.query ? { query: stState.query, limit: 8 } : { limit: 8 };
+				Promise.resolve(safeCall(zrpc.callModuleRead(MODULE_ID, 'speedtest_discover', JSON.stringify(payload)))).then(function(res) {
+					var body = unwrapRes(res);
+					if (!body) {
+						stState.nodes = [];
+						stState.warning = responseError(res, L('Speedtest 节点探测失败', 'Speedtest node discovery failed'));
+					} else {
+						stState.nodes = asArray(body.nodes);
+						stState.warning = String(body.warning || '');
+					}
+				}).catch(function(err) {
+					stState.nodes = [];
+					stState.warning = (err && err.message) || L('Speedtest 节点探测失败', 'Speedtest node discovery failed');
+				}).finally(function() {
+					stState.loading = false;
+					refreshStResultsDom();
+				});
+			};
+
+			var stDiscBtn = q('zora-bb-st-discover');
+			if (stDiscBtn) stDiscBtn.addEventListener('click', triggerSpeedtestDiscover);
+			var stQueryEl = q('zora-bb-st-query');
+			if (stQueryEl) stQueryEl.addEventListener('keydown', function(ev) {
+				if (ev && ev.key === 'Enter') {
+					ev.preventDefault();
+					triggerSpeedtestDiscover();
+				}
+			});
+
+			var stResBox = q('zora-bb-st-results');
+			if (stResBox) stResBox.addEventListener('click', function(ev) {
+				var t = ev && ev.target;
+				var useBtn = (t && t.closest) ? t.closest('[data-bb-use-st]') : null;
+				if (!useBtn) return;
+				if (typeof zrpc.callModuleWrite !== 'function') {
+					toast(L('模块写入 RPC 不可用', 'module_write RPC unavailable'), 'warn');
+					return;
+				}
+				var idx = Number(useBtn.getAttribute('data-bb-use-st'));
+				var list = asArray(stState.nodes);
+				if (!isFinite(idx) || idx < 0 || idx >= list.length) return;
+				var node = list[idx];
+				if (!node || !node.probe_url) return;
+
+				syncDraftFromDom();
+				var safeNodeId = String(node.id || '').replace(/[^A-Za-z0-9_-]+/g, '').slice(0, 32) || String(idx + 1);
+				var srcId = 'st_' + safeNodeId;
+				var sponsorTxt = String(node.sponsor || node.name || node.host || 'Speedtest');
+				var locTxt = String(node.location || '');
+				var srcName = ('Speedtest · ' + sponsorTxt + (locTxt ? (' (' + locTxt + ')') : '')).slice(0, 64);
+				var entry = {
+					id: srcId,
+					name: srcName,
+					download_url: String(node.download_url || ''),
+					upload_url: String(node.upload_url || ''),
+					probe_url: String(node.probe_url || '')
+				};
+				var nextCustom = customList.slice();
+				var existIdx = -1;
+				for (var i = 0; i < nextCustom.length; i++) {
+					if (nextCustom[i] && nextCustom[i].id === srcId) { existIdx = i; break; }
+				}
+				if (existIdx >= 0) {
+					nextCustom[existIdx] = entry;
+				} else {
+					if (nextCustom.length >= 16) {
+						var stOldIdx = -1;
+						for (var j = 0; j < nextCustom.length; j++) {
+							if (nextCustom[j] && String(nextCustom[j].id || '').indexOf('st_') === 0) { stOldIdx = j; break; }
+						}
+						if (stOldIdx >= 0) nextCustom.splice(stOldIdx, 1);
+						else {
+							toast(L('自定义测速源已达上限 (16)，请先移除一条', 'Custom source limit (16) reached — remove one first'), 'warn');
+							return;
+						}
+					}
+					nextCustom.push(entry);
+				}
+
+				useBtn.disabled = true;
+				Promise.resolve(zrpc.callModuleWrite(MODULE_ID, 'config_set', JSON.stringify({
+					custom_sources: nextCustom,
+					preset_id: srcId
+				}))).then(function(res) {
+					if (res && (res.success === false || (res.data && res.data.ok === false))) {
+						throw new Error(responseError(res, L('设置测速源失败', 'Failed to apply source')));
+					}
+					var body = unwrapRes(res);
+					if (body && body.config) d.config = body.config;
+					else {
+						d.config = cfg;
+						d.config.custom_sources = nextCustom;
+						d.config.preset_id = srcId;
+					}
+					if (body && Array.isArray(body.presets)) d.presets = body.presets;
+					if (ctrl) ctrl._bbConfigData = d;
+					self._syncOverviewConfig(d);
+					toast(L('已设为默认测速源: ', 'Selected test source: ') + entry.name, 'ok');
+					self.paintConfigCard(ctrl, el, d);
+				}).catch(function(err) {
+					toast(L('设置测速源失败: ', 'Apply source failed: ') + ((err && err.message) || ''), 'danger');
+					useBtn.disabled = false;
+				});
+			});
 
 			var presetSel = q('zora-bb-cfg-preset');
 			if (presetSel) presetSel.addEventListener('change', function() {
@@ -1715,6 +1908,7 @@ return baseclass.extend({
 					else d.config = payload;
 					if (body && Array.isArray(body.presets)) d.presets = body.presets;
 					if (ctrl) ctrl._bbConfigData = d;
+					self._syncOverviewConfig(d);
 					toast(L('设置已保存', 'Settings saved'), 'ok');
 					self.paintConfigCard(ctrl, el, d);
 				}).catch(function(err) {

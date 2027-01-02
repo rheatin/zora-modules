@@ -1,6 +1,6 @@
 //! Zora L2 remote standalone WAN bufferbloat benchmark module (`zora.bufferbloat`).
 //!
-//! Read actions: `status`, `live`, `history`, `config_get`, `ui_schema`.
+//! Read actions: `status`, `live`, `history`, `config_get`, `ui_schema`, `speedtest_discover`.
 //! Write actions: `run_start`, `run_cancel`, `config_set`, `history_note`,
 //! `history_delete`, `history_clear`.
 //!
@@ -14,6 +14,7 @@
 pub mod dscp;
 pub mod engine;
 pub mod http;
+pub mod speedtest;
 
 use std::ffi::OsStr;
 use std::fs;
@@ -867,6 +868,21 @@ impl BufferbloatModule {
             },
         })
     }
+    fn action_speedtest_discover(&self, params: &Value) -> Value {
+        let query = params
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let limit = params
+            .get("limit")
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+            })
+            .unwrap_or(8) as usize;
+        crate::speedtest::discover_speedtest_nodes(query, limit)
+    }
+
     pub fn read_action(&self, action: &str, params: &Value) -> Result<Value, ModuleError> {
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -878,6 +894,7 @@ impl BufferbloatModule {
             "history" => Ok(self.action_history(params)),
             "config_get" => Ok(self.action_config_get()),
             "ui_schema" => Ok(self.action_ui_schema()),
+            "speedtest_discover" => Ok(self.action_speedtest_discover(params)),
             other => Err(ModuleError::eacces(format!(
                 "unknown read action '{other}'"
             ))),
@@ -1408,16 +1425,23 @@ mod tests {
         let m = module_manifest();
         validate_manifest(&m).expect("manifest must validate");
         assert_eq!(m.id, "zora.bufferbloat");
-        assert_eq!(m.version, "0.2.2");
+        assert_eq!(m.version, "0.2.3");
         assert_eq!(m.kind, ModuleKind::L2);
         assert_eq!(m.scope, ModuleScope::Remote);
         assert_eq!(m.min_zorad_version.as_deref(), Some("4.4.0"));
         assert_eq!(m.limits.mem_mb, 32);
-        assert_eq!(m.limits.rpc_timeout_ms, 2000);
+        assert_eq!(m.limits.rpc_timeout_ms, 8000);
         assert_eq!(m.limits.job_timeout_ms, 90000);
         assert_eq!(
             m.read_actions,
-            vec!["status", "live", "history", "config_get", "ui_schema"]
+            vec![
+                "status",
+                "live",
+                "history",
+                "config_get",
+                "ui_schema",
+                "speedtest_discover"
+            ]
         );
         assert_eq!(
             m.write_actions,
