@@ -530,6 +530,7 @@ impl SharedState {
             blocks.push(json!({
                 "type": "list",
                 "title": { "zh": "活跃对局流", "en": "Active Match Flows" },
+                "collapsible": false,
                 "items": flow_items,
             }));
         }
@@ -573,6 +574,7 @@ impl SharedState {
         blocks.push(json!({
             "type": "list",
             "title": { "zh": "最近对局", "en": "Recent Matches" },
+            "collapsible": true,
             "empty": {
                 "zh": format!("等待手游直连对局流… · 出口 {}", self.resolved_wan_iface),
                 "en": format!("Waiting for mobile game UDP flows… · egress {}", self.resolved_wan_iface),
@@ -1647,7 +1649,7 @@ mod tests {
         let manifest = module_manifest();
         validate_manifest(&manifest).expect("manifest must validate");
         assert_eq!(manifest.id, "zora.game.boost");
-        assert_eq!(manifest.version, "0.1.5");
+        assert_eq!(manifest.version, "0.1.6");
         assert_eq!(manifest.kind, ModuleKind::L2);
         assert_eq!(manifest.scope, ModuleScope::Local);
         assert_eq!(manifest.min_zorad_version.as_deref(), Some("4.4.0"));
@@ -1978,6 +1980,7 @@ mod tests {
             blocks[1]["title"],
             json!({ "zh": "最近对局", "en": "Recent Matches" })
         );
+        assert_eq!(blocks[1]["collapsible"], json!(true));
         assert!(blocks[1]["empty"]["zh"]
             .as_str()
             .unwrap()
@@ -2154,6 +2157,12 @@ mod tests {
                 live_blocks[1]["title"],
                 json!({ "zh": "活跃对局流", "en": "Active Match Flows" })
             );
+            assert_eq!(live_blocks[1]["collapsible"], json!(false));
+            assert_eq!(
+                live_blocks[2]["title"],
+                json!({ "zh": "最近对局", "en": "Recent Matches" })
+            );
+            assert_eq!(live_blocks[2]["collapsible"], json!(true));
             assert_eq!(live_blocks[3]["type"], json!("kv"));
             let f0 = &live_blocks[1]["items"][0];
             assert_eq!(f0["title"], json!("192.168.1.105 → 60.29.247.15:50508"));
