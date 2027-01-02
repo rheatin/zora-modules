@@ -29,6 +29,7 @@ function ensureBbStyles() {
 		'.zora-bb-head-row{display:flex;align-items:center;gap:10px;min-width:0;}' +
 		'.zora-bb-ring-svg,.zora-bb-ico{display:block;flex-shrink:0;}' +
 		'.zora-bb-controls{display:flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0;max-width:100%;flex-wrap:wrap;}' +
+		'.zora-bb-controls .zora-cselect-wrap{max-width:200px;min-width:0;}' +
 		'.zora-bb-stepper{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-top:1px solid var(--hairline);border-bottom:1px solid var(--hairline);min-width:0;}' +
 		'.zora-bb-stepper.is-rrul{grid-template-columns:repeat(2,minmax(0,1fr));}' +
 		'.zora-bb-step{background:transparent;border:none;border-radius:0;padding:7px 10px;min-width:0;display:flex;flex-direction:column;gap:2px;}' +
@@ -1047,7 +1048,7 @@ function updatePill(pill, lv) {
 
 function syncActionButton(btn, running) {
 	if (!btn) return;
-	var nextCls = running ? 'btn-tactile is-danger-soft' : 'btn-tactile is-primary';
+	var nextCls = running ? 'btn-tactile is-sm is-danger-soft' : 'btn-tactile is-sm is-primary';
 	if (btn.className !== nextCls) btn.className = nextCls;
 	btn.setAttribute('data-bb-action', running ? 'stop' : 'start');
 	var label = running ? L('停止', 'Stop') : L('开始测速', 'Start Test');
@@ -1538,8 +1539,8 @@ return baseclass.extend({
 									'<button type="button" class="seg-btn' + (activeMode === 'standard' ? ' is-active' : '') + '" data-bb-mode="standard" aria-pressed="' + (activeMode === 'standard' ? 'true' : 'false') + '"' + (lv.running ? ' disabled' : '') + '>' + esc(L('标准', 'Std')) + '</button>' +
 									'<button type="button" class="seg-btn' + (activeMode === 'rrul' ? ' is-active' : '') + '" data-bb-mode="rrul" aria-pressed="' + (activeMode === 'rrul' ? 'true' : 'false') + '"' + (lv.running ? ' disabled' : '') + '>RRUL</button>' +
 								'</div>' +
-								'<select class="zora-select zora-bb-preset-sel" data-bb-preset="1" aria-label="' + esc(L('选择测速源', 'Select test source')) + '" style="width:auto;min-width:0;max-width:200px;"' + (lv.running ? ' disabled' : '') + '>' + optHtml + '</select>' +
-								'<button type="button" class="' + (lv.running ? 'btn-tactile is-danger-soft' : 'btn-tactile is-primary') + '" data-bb-run-btn="1" data-bb-action="' + (lv.running ? 'stop' : 'start') + '">' +
+								'<select class="micro-pill zora-sort-select zora-bb-preset-sel" data-bb-preset="1" aria-label="' + esc(L('选择测速源', 'Select test source')) + '" style="width:auto;min-width:0;max-width:200px;"' + (lv.running ? ' disabled' : '') + '>' + optHtml + '</select>' +
+								'<button type="button" class="' + (lv.running ? 'btn-tactile is-sm is-danger-soft' : 'btn-tactile is-sm is-primary') + '" data-bb-run-btn="1" data-bb-action="' + (lv.running ? 'stop' : 'start') + '">' +
 									'<span style="display:inline-flex;align-items:center;gap:5px;">' + (lv.running ? SVG_STOP : SVG_PLAY) + '<span>' + esc(lv.running ? L('停止', 'Stop') : L('开始测速', 'Start Test')) + '</span></span>' +
 								'</button>' +
 							'</div>' +
@@ -1784,7 +1785,7 @@ return baseclass.extend({
 						'<div style="font-size:var(--fs-sm);font-weight:600;color:var(--ink-primary);">' + esc(L('Speedtest 附近节点发现', 'Discover Speedtest Nodes')) + '</div>' +
 						'<div style="display:flex;gap:6px;align-items:center;min-width:0;">' +
 							'<input type="text" class="zora-input" id="zora-bb-st-query" value="' + esc(stState.query || '') + '" style="flex:1 1 auto;min-width:0;" placeholder="' + esc(L('城市或运营商（留空自动就近）…', 'City or ISP (blank = nearest)…')) + '">' +
-							'<button type="button" class="btn-ghost is-sm" id="zora-bb-st-discover" style="flex-shrink:0;"' + (stState.loading ? ' disabled' : '') + '>' + esc(stState.loading ? L('探测中…', 'Probing…') : L('发现节点', 'Discover')) + '</button>' +
+							'<button type="button" class="btn-ghost" id="zora-bb-st-discover" style="flex-shrink:0;"' + (stState.loading ? ' disabled' : '') + '>' + esc(stState.loading ? L('探测中…', 'Probing…') : L('发现节点', 'Discover')) + '</button>' +
 						'</div>' +
 						'<div class="zora-field-hint">' + esc(L('自动探测附近 Ookla Speedtest 双向节点（需 speedtest.net 直连才能匹配本地运营商）；部分校园/教育网或运营商节点（如 st_30852 等）可通过 /hello 与下载但会对无鉴权 /upload 限速至数 Mbps——验证出向 DSCP 队列请选用上行接近带宽上限的节点（或填写参考上行带宽）', 'Probes nearby Ookla Speedtest bidirectional nodes (direct speedtest.net routing matches your local ISP); some campus/education/ISP servers (e.g. st_30852) accept /hello and download but throttle unauthenticated /upload to a few Mbps — pick a server whose upload approaches your line rate (or set Reference Uplink Mbps) for valid egress DSCP verification')) + '</div>' +
 						'<div id="zora-bb-st-results"' + (stVisible ? '' : ' hidden') + ' style="' + (stVisible ? 'display:flex;' : 'display:none;') + 'flex-direction:column;gap:6px;min-width:0;">' + (stVisible ? buildSpeedtestResultsHtml() : '') + '</div>' +
@@ -2120,8 +2121,8 @@ return baseclass.extend({
 						(r.dscp && r.dscp.status ? ('<span class="z-tag is-mono" style="flex-shrink:0;">' + esc(dscpLabel(r.dscp.status)) + '</span>') : '') +
 					'</div>' +
 					'<div class="zora-bb-hist-row3">' +
-						'<input type="text" class="zora-input" data-bb-note-input="' + esc(r.id) + '" value="' + esc(r.note || '') + '" placeholder="' + esc(L('备注（例如：QoSmate 90M / 关闭 SQM）', 'Note (e.g. QoSmate 90M / SQM off)…')) + '" style="flex:1 1 auto;min-width:0;height:var(--ctrl-h-sm);font-size:var(--fs-xs);">' +
-						'<button type="button" class="btn-ghost is-sm" data-bb-note-save="' + esc(r.id) + '" style="flex-shrink:0;">' + esc(L('保存备注', 'Save Note')) + '</button>' +
+						'<input type="text" class="zora-input" data-bb-note-input="' + esc(r.id) + '" value="' + esc(r.note || '') + '" placeholder="' + esc(L('备注（例如：QoSmate 90M / 关闭 SQM）', 'Note (e.g. QoSmate 90M / SQM off)…')) + '" style="flex:1 1 auto;min-width:0;font-size:var(--fs-xs);">' +
+						'<button type="button" class="btn-ghost" data-bb-note-save="' + esc(r.id) + '" style="flex-shrink:0;">' + esc(L('保存备注', 'Save Note')) + '</button>' +
 					'</div>' +
 				'</div>';
 			}).join('')
